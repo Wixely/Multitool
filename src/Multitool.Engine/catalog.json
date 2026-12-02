@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "apps": [
+    {
+      "id": "wixely.shade",
+      "name": "Shade",
+      "summary": "Desktop shading and display control",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "Shade" },
+      "artifact": "Shade-{version}-{rid}.zip",
+      "exitArguments": ["--exit"],
+      "startMinimized": "tray",
+      "configLocations": ["local-app-data:Shade/settings.json", "local-app-data:Shade/automation.json"],
+      "adopted": true
+    },
+    {
+      "id": "wixely.bantz",
+      "name": "Bantz",
+      "summary": "Local dictation and speech tools",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "Bantz" },
+      "artifact": "bantz-{tag}-{rid}.exe",
+      "executable": "Bantz.exe",
+      "exitArguments": ["--exit"],
+      "startMinimized": "tray",
+      "configLocations": ["local-app-data:Bantz/settings.json", "local-app-data:Bantz/storage.json"],
+      "adopted": true
+    },
+    {
+      "id": "wixely.cursorgoblin",
+      "name": "CursorGoblin",
+      "summary": "Cursor utility",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "CursorGoblin" },
+      "artifact": "CursorGoblin-{tag}-{rid}.zip",
+      "exitArguments": ["--exit"],
+      "startMinimized": "tray",
+      "configLocations": ["local-app-data:CursorGoblin/settings.txt"],
+      "adopted": true
+    },
+    {
+      "id": "wixely.kino",
+      "name": "Kino",
+      "summary": "Desktop capture and video workspace",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "Kino" },
+      "artifact": "kino-{tag}-{rid}.exe",
+      "executable": "Kino.exe",
+      "configLocations": ["local-app-data:Kino/settings.json"],
+      "adopted": true
+    },
+    {
+      "id": "wixely.portsnuffer",
+      "name": "portsnuffer",
+      "summary": "Local port inspection utility",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "portsnuffer" },
+      "artifact": "portsnuffer-{tag}-{rid}.exe",
+      "elevated": true,
+      "adopted": true
+    },
+    {
+      "id": "wixely.mcphub",
+      "name": "MCPHub",
+      "summary": "Local MCP service manager",
+      "provider": { "kind": "github", "owner": "Wixely", "repository": "MCPHub" },
+      "artifact": "MCPHub-{rid}-{tag}.zip",
+      "configLocations": ["roaming-app-data:MCPHub"],
+      "adopted": true
+    }
+  ]
+}

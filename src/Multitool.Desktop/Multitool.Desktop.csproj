@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <RootNamespace>Multitool.Desktop</RootNamespace>
     <AssemblyName>Multitool</AssemblyName>
@@ -12,6 +12,8 @@
     <PublishAot Condition="'$(Aot)' == 'true'">true</PublishAot>
     <PublishTrimmed Condition="'$(Trim)' == 'true'">true</PublishTrimmed>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationIcon>multitool.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Multitool.App/Multitool.App.csproj" />

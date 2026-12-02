@@ -1,25 +1,27 @@
 namespace Multitool.Core;
 
-public sealed record AppManifest(
+/// <summary>The release a plan installs, as resolved from the catalog and the provider.</summary>
+public sealed record ReleaseTarget(
     string Id,
     string Name,
     Version Version,
-    int ConfigSchema,
     string ArtifactSha256,
     long ArtifactLength,
-    bool SupportsHealthCheck = true);
+    bool HasHealthCheck = true,
+    bool CarriesConfiguration = true);
 
 public sealed record InstalledApp(
     string Id,
     Version Version,
-    int ConfigSchema,
     bool IsRunning = false);
 
 public enum OperationKind
 {
     Install,
     Update,
-    Repair
+    Repair,
+    Rollback,
+    Uninstall
 }
 
 public enum OperationStepKind
@@ -29,7 +31,7 @@ public enum OperationStepKind
     StopApplication,
     BackUpConfiguration,
     ExtractToStaging,
-    MigrateConfiguration,
+    CarryConfiguration,
     ValidateStaging,
     SwitchActiveVersion,
     StartApplication,

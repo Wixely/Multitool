@@ -2,7 +2,7 @@ namespace Multitool.Core;
 
 public sealed class UpgradePlanner
 {
-    public OperationPlan Plan(AppManifest target, InstalledApp? installed)
+    public OperationPlan Plan(ReleaseTarget target, InstalledApp? installed)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(target.Id);
         ArgumentException.ThrowIfNullOrWhiteSpace(target.Name);
@@ -14,15 +14,13 @@ public sealed class UpgradePlanner
         if (installed is not null && target.Version < installed.Version)
             throw new InvalidOperationException("Downgrades require an explicit, application-specific recovery plan.");
 
-        if (installed is not null && target.ConfigSchema < installed.ConfigSchema)
-            throw new InvalidOperationException("The target cannot read the installed configuration schema.");
-
         var kind = installed is null
             ? OperationKind.Install
             : target.Version == installed.Version
                 ? OperationKind.Repair
                 : OperationKind.Update;
 
+        // Nothing from the package may run until its length, digest, and contents have been verified.
         var steps = new List<OperationStep>
         {
             new(OperationStepKind.Download),
@@ -37,17 +35,19 @@ public sealed class UpgradePlanner
 
         steps.Add(new(OperationStepKind.ExtractToStaging));
 
-        if (installed is not null && target.ConfigSchema > installed.ConfigSchema)
-            steps.Add(new(OperationStepKind.MigrateConfiguration));
+        if (installed is not null && target.CarriesConfiguration)
+            steps.Add(new(OperationStepKind.CarryConfiguration));
 
         steps.Add(new(OperationStepKind.ValidateStaging));
         steps.Add(new(OperationStepKind.SwitchActiveVersion, IsRollbackBoundary: true));
 
+        // Health is judged on the application Multitool restarted; an app that was closed stays closed.
         if (installed?.IsRunning is true)
+        {
             steps.Add(new(OperationStepKind.StartApplication));
-
-        if (target.SupportsHealthCheck)
-            steps.Add(new(OperationStepKind.RunHealthCheck));
+            if (target.HasHealthCheck)
+                steps.Add(new(OperationStepKind.RunHealthCheck));
+        }
 
         steps.Add(new(OperationStepKind.Commit));
         steps.Add(new(OperationStepKind.RetainRollback));
@@ -55,7 +55,7 @@ public sealed class UpgradePlanner
         return new OperationPlan(kind, target.Id, target.Version, steps);
     }
 
-    private static void ValidateArtifact(AppManifest target)
+    private static void ValidateArtifact(ReleaseTarget target)
     {
         if (target.ArtifactLength <= 0)
             throw new InvalidOperationException("A release must declare a positive artifact length.");

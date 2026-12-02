@@ -2,7 +2,7 @@
 
 Read `README.md`, `docs/ARCHITECTURE.md`, and `docs/MANIFEST.md` before changing the project.
 
-Use C# and .NET 10. Keep the portable application and update-planning code free of Win32 types. Multitool must never execute release-supplied scripts before the package passes its publisher and digest checks. Preserve the staged transaction, config backup, health check, and rollback boundaries when implementation begins.
+Use C# and .NET 10. Keep the portable application and update-planning code free of Win32 types. Multitool must never execute release-supplied scripts before the package passes its source and digest checks. Preserve the staged transaction, config backup, health check, and rollback boundaries when implementation begins.
 
 CupriFace ignores unsupported markup and CSS at runtime. Run the doctor and inspect a rendered snapshot after interface changes:
 

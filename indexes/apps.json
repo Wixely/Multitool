@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "name": "Wixely apps",
+  "description": "Portable Windows tools Multitool installs, updates, and launches.",
+  "kind": "app",
+  "items": [
+    {
+      "id": "sysinternals-suite",
+      "name": "Sysinternals Suite",
+      "publisher": "Microsoft",
+      "summary": "Every Sysinternals troubleshooting tool in one folder; opens Process Explorer.",
+      "homepage": "https://learn.microsoft.com/sysinternals/downloads/sysinternals-suite",
+      "tags": ["diagnostics", "processes", "troubleshooting", "admin"],
+      "source": { "kind": "url", "url": "https://download.sysinternals.com/files/SysinternalsSuite.zip" },
+      "executable": "procexp64.exe"
+    },
+    {
+      "id": "process-explorer",
+      "name": "Process Explorer",
+      "publisher": "Microsoft",
+      "summary": "Task Manager with every handle, DLL, and parent process visible.",
+      "homepage": "https://learn.microsoft.com/sysinternals/downloads/process-explorer",
+      "tags": ["sysinternals", "processes", "diagnostics"],
+      "source": { "kind": "url", "url": "https://download.sysinternals.com/files/ProcessExplorer.zip" },
+      "executable": "procexp64.exe"
+    },
+    {
+      "id": "process-monitor",
+      "name": "Process Monitor",
+      "publisher": "Microsoft",
+      "summary": "Live file, registry, network, and process activity.",
+      "homepage": "https://learn.microsoft.com/sysinternals/downloads/procmon",
+      "tags": ["sysinternals", "procmon", "diagnostics", "registry"],
+      "source": { "kind": "url", "url": "https://download.sysinternals.com/files/ProcessMonitor.zip" },
+      "executable": "Procmon64.exe",
+      "elevated": true
+    },
+    {
+      "id": "autoruns",
+      "name": "Autoruns",
+      "publisher": "Microsoft",
+      "summary": "Everything that starts with Windows, in one list.",
+      "homepage": "https://learn.microsoft.com/sysinternals/downloads/autoruns",
+      "tags": ["sysinternals", "startup", "services", "diagnostics"],
+      "source": { "kind": "url", "url": "https://download.sysinternals.com/files/Autoruns.zip" },
+      "executable": "Autoruns64.exe"
+    },
+    {
+      "id": "notepad-plus-plus",
+      "name": "Notepad++",
+      "publisher": "Don Ho",
+      "summary": "Source code and text editor.",
+      "homepage": "https://notepad-plus-plus.org",
+      "tags": ["editor", "text", "code"],
+      "source": { "kind": "github", "owner": "notepad-plus-plus", "repository": "notepad-plus-plus" },
+      "asset": "npp.{version}.portable.x64.zip",
+      "executable": "notepad++.exe"
+    },
+    {
+      "id": "everything",
+      "name": "Everything",
+      "publisher": "voidtools",
+      "summary": "Finds files and folders by name instantly.",
+      "homepage": "https://www.voidtools.com",
+      "tags": ["search", "files"],
+      "source": {
+        "kind": "html",
+        "url": "https://www.voidtools.com/downloads/",
+        "select": "a[href$='.x64.zip']",
+        "match": "Everything-[\\d.]+\\.x64\\.zip$",
+        "version": "Everything-(?<version>[\\d.]+)\\.x64"
+      },
+      "executable": "Everything.exe"
+    },
+    {
+      "id": "sharex",
+      "name": "ShareX",
+      "publisher": "ShareX Team",
+      "summary": "Screenshots, screen recording, and upload workflows.",
+      "homepage": "https://getsharex.com",
+      "tags": ["screenshot", "capture", "recording"],
+      "source": { "kind": "github", "owner": "ShareX", "repository": "ShareX" },
+      "asset": "ShareX-{version}-portable-x64.zip",
+      "executable": "ShareX.exe"
+    },
+    {
+      "id": "rufus",
+      "name": "Rufus",
+      "publisher": "Pete Batard",
+      "summary": "Creates bootable USB drives from ISO images.",
+      "homepage": "https://rufus.ie",
+      "tags": ["usb", "boot", "iso", "setup"],
+      "source": { "kind": "github", "owner": "pbatard", "repository": "rufus" },
+      "asset": "rufus-{version}p.exe",
+      "executable": "rufus.exe",
+      "elevated": true
+    },
+    {
+      "id": "putty",
+      "name": "PuTTY",
+      "publisher": "Simon Tatham",
+      "summary": "SSH and serial terminal.",
+      "homepage": "https://www.chiark.greenend.org.uk/~sgtatham/putty/",
+      "tags": ["ssh", "terminal", "serial", "network"],
+      "source": {
+        "kind": "url",
+        "url": "https://the.earth.li/~sgtatham/putty/latest/w64/putty.exe",
+        "version": "putty/(?<version>\\d+\\.\\d+)/"
+      },
+      "executable": "putty.exe"
+    }
+  ]
+}

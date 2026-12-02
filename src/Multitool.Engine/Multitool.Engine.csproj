@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Multitool.Engine</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="catalog.json" LogicalName="Multitool.Engine.catalog.json" />
+    <!-- The default indexes, from the repository's indexes folder; refreshed from GitHub at runtime. -->
+    <EmbeddedResource Include="../../indexes/apps.json" LogicalName="Multitool.Engine.indexes.apps.json" />
+    <EmbeddedResource Include="../../indexes/installers.json" LogicalName="Multitool.Engine.indexes.installers.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Multitool.Core/Multitool.Core.csproj" />
+    <!-- The HTML parser and CSS selector engine CupriFace already ships; same version to keep one copy. -->
+    <PackageReference Include="AngleSharp" Version="1.7.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Multitool.Tests" />
+  </ItemGroup>
+</Project>

@@ -5,7 +5,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Multitool.Core/Multitool.Core.csproj" />
+    <ProjectReference Include="../Multitool.Engine/Multitool.Engine.csproj" />
     <ProjectReference Include="../../external/CupriFace/src/CupriFace/CupriFace.csproj" />
     <ProjectReference Include="../../external/CupriFace/src/CupriFace.Binding.Gen/CupriFace.Binding.Gen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <!-- Embeds Assets/** under stable "Assets/..." names so <cupri-image src="Assets/..."> resolves. -->
+  <Import Project="../../external/CupriFace/src/CupriFace.Resources.targets" />
 </Project>

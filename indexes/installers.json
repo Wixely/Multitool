@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "Wixely installers",
+  "description": "Setup programs for a new PC. Run one once, or keep it current in an installer collection.",
+  "kind": "installer",
+  "items": [
+    {
+      "id": "nvidia-geforce-rtx-driver",
+      "name": "NVIDIA GeForce Game Ready driver",
+      "publisher": "NVIDIA",
+      "summary": "The current Game Ready driver for desktop GeForce RTX 20, 30, 40, and 50 series cards on Windows 10 and 11.",
+      "homepage": "https://www.nvidia.com/drivers",
+      "tags": ["nvidia", "graphics", "gpu", "driver", "geforce", "rtx"],
+      "notes": "Desktop RTX cards share this package. Laptops and GTX cards need their own lookup on nvidia.com/drivers.",
+      "source": {
+        "kind": "json",
+        "url": "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psid=127&pfid=995&osID=57&languageCode=1033&isWHQL=1&dch=1&sort1=0&numberOfResults=1",
+        "downloadPath": "IDS[0].downloadInfo.DownloadURL",
+        "versionPath": "IDS[0].downloadInfo.Version"
+      }
+    },
+    {
+      "id": "powertoys",
+      "name": "PowerToys",
+      "publisher": "Microsoft",
+      "summary": "FancyZones, PowerRename, Color Picker, and other Windows power-user tools. Installs for the current user.",
+      "homepage": "https://learn.microsoft.com/windows/powertoys/",
+      "tags": ["windows", "utilities", "productivity"],
+      "source": { "kind": "github", "owner": "microsoft", "repository": "PowerToys" },
+      "asset": "PowerToysUserSetup-*-x64.exe"
+    },
+    {
+      "id": "7-zip",
+      "name": "7-Zip",
+      "publisher": "Igor Pavlov",
+      "summary": "Archive manager for 7z, zip, rar, and more.",
+      "homepage": "https://www.7-zip.org",
+      "tags": ["archive", "zip", "compression"],
+      "source": {
+        "kind": "html",
+        "url": "https://www.7-zip.org/download.html",
+        "select": "a[href$='-x64.exe']",
+        "version": "7z(?<version>\\d+)-x64"
+      }
+    },
+    {
+      "id": "google-chrome",
+      "name": "Google Chrome",
+      "publisher": "Google",
+      "summary": "Web browser; the standalone 64-bit enterprise installer.",
+      "homepage": "https://www.google.com/chrome/",
+      "tags": ["browser", "web"],
+      "source": { "kind": "url", "url": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi" }
+    },
+    {
+      "id": "firefox",
+      "name": "Firefox",
+      "publisher": "Mozilla",
+      "summary": "Web browser; 64-bit, US English.",
+      "homepage": "https://www.mozilla.org/firefox/",
+      "tags": ["browser", "web"],
+      "source": {
+        "kind": "url",
+        "url": "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US",
+        "version": "releases/(?<version>[\\d.]+)/"
+      }
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "publisher": "Microsoft",
+      "summary": "Code editor; the 64-bit user installer.",
+      "homepage": "https://code.visualstudio.com",
+      "tags": ["editor", "code", "development", "vscode"],
+      "source": {
+        "kind": "url",
+        "url": "https://update.code.visualstudio.com/latest/win32-x64-user/stable",
+        "version": "-(?<version>\\d+\\.\\d+\\.\\d+)\\.exe"
+      }
+    },
+    {
+      "id": "vc-redist-x64",
+      "name": "Visual C++ Redistributable x64",
+      "publisher": "Microsoft",
+      "summary": "The runtime many Windows programs and games need.",
+      "homepage": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
+      "tags": ["runtime", "msvc", "microsoft", "dependency"],
+      "source": { "kind": "url", "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe" }
+    },
+    {
+      "id": "steam",
+      "name": "Steam",
+      "publisher": "Valve",
+      "summary": "Game index and launcher.",
+      "homepage": "https://index.steampowered.com",
+      "tags": ["games", "launcher"],
+      "source": { "kind": "url", "url": "https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe" }
+    }
+  ]
+}
