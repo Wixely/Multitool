@@ -16,6 +16,9 @@ public interface IProcessController
 
     /// <summary>Starts the executable and returns its process id, or null when none can be reported.</summary>
     int? Start(string executable, string workingDirectory);
+
+    /// <summary>The files running processes with these image names were started from, where they can be read.</summary>
+    IReadOnlyList<string> ExecutablePaths(IReadOnlyCollection<string> processNames) => [];
 }
 
 public sealed class ProcessController : IProcessController
@@ -96,6 +99,31 @@ public sealed class ProcessController : IProcessController
     {
         using var process = Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = workingDirectory, UseShellExecute = true });
         return process?.Id;
+    }
+
+    public IReadOnlyList<string> ExecutablePaths(IReadOnlyCollection<string> processNames)
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in processNames)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.MainModule?.FileName is { } path)
+                            paths.Add(path);
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
+                    {
+                        // Elevated or another user's: its path cannot be read, and it is not adoptable from here.
+                    }
+                }
+            }
+        }
+
+        return [.. paths];
     }
 
     private static string? ActiveExecutable(InstalledRecord record)

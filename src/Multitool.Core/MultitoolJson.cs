@@ -19,6 +19,8 @@ namespace Multitool.Core;
 [JsonSerializable(typeof(CollectionState))]
 [JsonSerializable(typeof(MultitoolSettings))]
 [JsonSerializable(typeof(SoftwareIndex))]
+[JsonSerializable(typeof(SelfUpdateJournal))]
+[JsonSerializable(typeof(ShortcutRecord))]
 public sealed partial class MultitoolJson : JsonSerializerContext;
 
 /// <summary>The <c>releases.json</c> index read by the local folder provider.</summary>
@@ -52,4 +54,24 @@ public sealed record MultitoolSettings
 
     /// <summary>The indexes to search, as https addresses. Null means the default Wixely indexes.</summary>
     public List<string>? Indexes { get; set; }
+
+    /// <summary>Hours between background checks while Multitool runs; 0 turns them off. Null means <see cref="DefaultCheckHours"/>.</summary>
+    public int? CheckEveryHours { get; set; }
+
+    /// <summary>Whether a background check that finds updates shows a Windows notification. Null means on.</summary>
+    public bool? NotifyUpdates { get; set; }
+
+    /// <summary>Updates already notified, as <c>id@version</c>, so each is announced once.</summary>
+    public List<string>? NotifiedUpdates { get; set; }
+
+    /// <summary>Applications, and <c>multitool</c> itself, whose Start menu shortcut is switched off.</summary>
+    public List<string>? NoShortcuts { get; set; }
+
+    public const int DefaultCheckHours = 6;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int CheckHours => CheckEveryHours is { } hours and >= 0 ? hours : DefaultCheckHours;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Notifies => NotifyUpdates ?? true;
 }

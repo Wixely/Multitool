@@ -59,7 +59,7 @@ Every operation is journalled and resumable:
 
 Failure before the switch removes staging. Failure after the switch restores the previous version and config backup. Recovery on the next Multitool launch reads the journal and finishes rollback before another operation begins. Cache cleanup never removes the active version, the rollback version, or an operation referenced by an incomplete journal.
 
-Multitool updates itself with the same transaction. A staged copy of `Multitool.exe` runs an internal apply role after the normal process exits, replaces the installed version, verifies startup, and either commits or rolls back. No permanently installed helper is needed.
+Multitool updates itself with the same boundaries: staged, verified, journalled, backed up, health-checked, and rolled back. There is no second installed program. The verified download is a copy of the same `Multitool.exe`, and it runs an internal apply role after the normal process exits ([Updating Multitool](#updating-multitool)).
 
 ## Configuration
 
@@ -74,7 +74,7 @@ Downgrades are blocked because an older executable may not understand settings a
 
 Only one mutation runs at a time. Catalog refresh and downloads may overlap, but install-directory and config changes hold a machine-local operation lock. The interface shows the exact applications that will stop, whether elevation is needed, config paths in neutral form, expected download size, restart behavior, and available rollback before confirmation.
 
-Multitool never restarts the computer, closes an app with unsaved work, changes release channel, or elevates without a separate user decision. Automatic background installation is outside the first release. Scheduled checks may later notify without applying changes.
+Multitool never restarts the computer, closes an app with unsaved work, changes release channel, or elevates without a separate user decision. Nothing installs in the background. Scheduled checks only find out what is new, and a notification says so ([Background checks](#background-checks-and-notifications)).
 
 ## Implementation status
 
@@ -112,18 +112,68 @@ The transaction above is implemented in `Multitool.Engine.TransactionEngine`.
 - An entry switched off in Task Manager reads as off. Turning it on in Multitool clears Task Manager's mark.
 - An elevated application cannot be minimised by a normal process. Windows asks for permission at each sign-in, and it opens normally.
 
-**Not yet built:**
-- the self-update role;
-- Start menu shortcuts;
-- adoption of existing portable installs;
-- Graft and credential storage;
-- diagnostic export;
-- a NativeAOT publish check.
+**Start menu shortcuts.** Every installed application has a shortcut in the user's Start menu `Programs` folder, written with the shell's link object (`WindowsShortcutStore`, source-generated COM).
+
+- **Target.** Unlike a sign-in entry, a shortcut points straight at the active version's executable, so the app's own icon and taskbar grouping are right. Every install, update, rollback, and uninstall rewrites them, even one that fails, and so does every start, so none points at a version that is gone.
+- **Ownership.** `shortcuts.json` in the data root records the shortcuts Multitool made. Only those are ever changed or removed. When another program already has a shortcut with an app's name, Multitool names its own `<Name> (Multitool)`.
+- **Switching off.** Settings can switch any app's shortcut off, and that is remembered in `settings.json`.
+- **Multitool's own.** A released Multitool has a shortcut to itself too. A trial data root puts its shortcuts in its own `start-menu` folder.
+
+**Background checks and notifications.** While Multitool is open, including when it starts minimised at sign-in, it checks every catalog source and its own releases on the schedule in Settings: every 6 hours by default, daily, or off. A check downloads nothing. Each new update is announced once, in one notification for everything found; `settings.json` remembers what was announced, across restarts.
+
+The notification is a notification-area balloon, which Windows 10 and 11 show as a toast. Its icon appears only while the notification is unread, and clicking either brings Multitool forward on Updates. `WindowsDesktop` owns this on its own thread, with its own hidden window, apart from the CupriFace window. A check on first start announces updates only when Multitool started minimised, since otherwise the user is looking at the window.
+
+**Copies installed by hand.** Settings → Advanced finds catalog applications that were installed outside Multitool ([Copies installed by hand](MANIFEST.md#copies-installed-by-hand)).
+
+- **Identity is verified, not assumed.** A copy can be adopted only when its executable is byte for byte the one a published release contains. A bare `.exe` is matched against release digests without being run. A zip release is downloaded, verified, and its executable compared.
+- **Running the copy.** The copy is asked `--version` only when its file has no version resource. It is the user's own program, and the user asked for the scan.
+- **Adopting.** This installs that same release through the normal transaction, carrying `configFiles` from beside the copy. The copy itself is left where it is.
+
+**Activity log and diagnostics.** `multitool.log` in the data root records starts, checks, operations with their duration and outcome, and self-updates. It keeps one older file, and each is at most 512 KB. Every line passes through `Redactor` before it is written.
+
+Settings → Advanced → **Export diagnostics** writes a zip:
+
+- **Contents:** a summary (version, Windows, architecture, settings, indexes), each app's state, `settings.json`, `registry.json`, the user catalog, `shortcuts.json`, the log, and the newest 50 operation journals and self-update journals.
+- **Redaction:** every file goes through the redactor twice. A file in which the user or machine name still appears is left out and listed in `left-out.txt`.
+- **Never included:** application settings and the contents of managed files.
+
+## Updating Multitool
+
+A released Multitool lives at `%LOCALAPPDATA%\Programs\Wixely\Multitool\Multitool.exe`. A copy run from anywhere else offers **Move to Programs**, which copies it there and restarts it from there, so updates, the Start menu, and sign-in entries have one stable path. A build from source is never replaced; only the build `eng/Package.ps1` makes (`MultitoolRelease=true`) updates itself.
+
+Its releases are described like any catalog entry: GitHub `Wixely/Multitool`, asset `multitool-{tag}-{rid}.exe`. `SelfUpdater` journals each update under `self-update\<operation>` in the data root:
+
+1. **Prepare.** Download the asset, verify its length and published SHA-256, check that it is a Windows program, and read its version resource without running it: the product must be `Multitool` and the version the release's. Nothing from the download has run.
+2. **Confirm.** The user reviews and confirms. Multitool hashes the installed executable, copies `settings.json`, `registry.json`, the user catalog, and `shortcuts.json` to a state backup, and starts the verified copy with `--apply-update <journal>` and its own arguments, such as a trial `--data-root`. Then it closes.
+3. **Apply.** The copy waits for the old process to exit and the executable to be writable, takes the operation lock, and copies the installed executable to a backup, checking its hash. It then writes itself beside the target and renames over it, so the target is never half written.
+4. **Startup check.** It runs the new executable with `--verify-startup`. The bundle extracts, the renderer loads and draws a frame, and the state files are read; the result must report the expected version within 90 seconds.
+5. **Commit or roll back.** On success the journal commits. Otherwise the backup executable and state files are restored. Either way the resulting Multitool is opened again with the original arguments, and it reports the outcome.
+
+**Recovery.** Every start settles an interrupted update before anything else:
+
+- an unconfirmed download is discarded;
+- an update whose copy is still running is left to finish;
+- a swapped executable that is the one now running, at the new version, commits, because it started;
+- anything else is restored from the backup.
+
+The newest backup of the replaced executable is kept. History lists Multitool's own updates beside the applications'.
+
+**Not yet built:** Graft and credential storage.
 
 ## Diagnostics and privacy
 
-Logs use application IDs, step names, durations, result codes, versions, and redacted provider errors. They exclude access tokens, user names, machine names, full local paths, config values, command output that may contain secrets, and the contents of managed files. Exported diagnostics receive a second redaction pass.
+Logs use application IDs, step names, durations, result codes, versions, and redacted provider errors. They exclude access tokens, user names, machine names, full local paths, config values, command output that may contain secrets, and the contents of managed files.
+
+The redactor replaces known folders with their variables (`%LOCALAPPDATA%`, `%USERPROFILE%`, and so on), both as written and JSON-escaped. It replaces the user and machine names, shortens other drive and share paths to their last part, removes URL credentials and query strings, and blanks tokens and secret-like settings. Exported diagnostics receive a second redaction pass, and a leak check after it.
 
 ## Release shape
 
-The Windows package should be self-contained and single-file. NativeAOT is the preferred target and must be tested against CupriFace, JSON source generation, archive handling, and the self-update role. If a measured blocker remains, the first release may use a trimmed or framework-compiled self-contained executable while retaining the one-file boundary; the exception must be recorded before release.
+The release is one self-contained, trimmed, compressed `Multitool.exe` for win-x64, about 20 MB (`eng/Package.ps1`).
+
+- **Single file.** `IncludeAllContentForSelfExtract` is required: Silk.NET finds SDL2 and GLFW through `Assembly.Location`, which is empty inside a bundle, so the first start extracts the bundle.
+- **Trimming.** Silk.NET's window backends are kept as trimmer roots, or the window silently falls back to software rendering. `Multitool.App` is kept whole, because the doctor reads the view model by reflection. The trimmed file renders pixel-identical to the untrimmed one.
+- **Checks on the published file.** Before anything is released, the packaging script checks the version resource, `--version`, the startup check, the doctor over every view, and a snapshot.
+
+**NativeAOT exception, recorded 2026-12-03.** NativeAOT was measured and is not used. A CupriFace desktop app compiled ahead of time ships its Skia, HarfBuzz, SDL, and GLFW natives as separate files beside the executable: five files rather than one, by CupriFace's own measurement. That breaks the one-file boundary, and with it the update, which replaces exactly one file. The trimmed single file keeps both, at 20 MB against 53 MB untrimmed. CI's `native-aot` job still publishes and renders an AOT build on every push, without failing the run, so the decision can be revisited if CupriFace bundles its natives.
+
+**Releasing.** Push a tag such as `v0.1.0`. `.github/workflows/release.yml` runs `eng/Verify.ps1` (NuGet audit, build, tests, doctor) and `eng/Package.ps1`. It then publishes `multitool-v0.1.0-win-x64.exe` and its `.sha256`, with the matching `CHANGELOG.md` section as the notes. GitHub records each asset's digest, which Multitool's updater requires.

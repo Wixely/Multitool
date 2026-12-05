@@ -61,6 +61,76 @@ public sealed record ConfigSwap(string Live, string Retired, bool LiveExisted);
 /// <summary>A config location outside the install directory and where its pre-operation copy is kept.</summary>
 public sealed record ConfigBackup(string Live, string Backup);
 
+/// <summary>The Start menu shortcuts Multitool made, so it only ever changes or removes its own.</summary>
+public sealed record ShortcutRecord
+{
+    /// <summary>By application id, or <c>multitool</c>.</summary>
+    public Dictionary<string, OwnedShortcut> Shortcuts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed record OwnedShortcut(string Path, string Target);
+
+public enum SelfUpdateState
+{
+    /// <summary>Downloaded and verified; waiting for the user.</summary>
+    Prepared,
+
+    /// <summary>Confirmed; Multitool is closing and the staged copy will take over.</summary>
+    Confirmed,
+
+    /// <summary>The staged copy has started replacing the installed executable.</summary>
+    Applying,
+
+    /// <summary>The new executable is in place and its startup is being checked.</summary>
+    Replaced,
+    Committed,
+    RolledBack,
+    Aborted
+}
+
+/// <summary>
+/// The journal of one update of Multitool itself. The normal process writes it up to
+/// <see cref="SelfUpdateState.Confirmed"/>; the staged copy, running the apply role, writes the rest.
+/// </summary>
+public sealed record SelfUpdateJournal
+{
+    public string OperationId { get; set; } = "";
+    public string FromVersion { get; set; } = "";
+    public string ToVersion { get; set; } = "";
+    public SelfUpdateState State { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+
+    /// <summary>The installed Multitool.exe that is replaced.</summary>
+    public string Target { get; set; } = "";
+
+    /// <summary>The verified download, which runs the apply role.</summary>
+    public string Staged { get; set; } = "";
+
+    /// <summary>A copy of the replaced executable, restored on rollback.</summary>
+    public string Backup { get; set; } = "";
+
+    /// <summary>Multitool's own state files, copied before the switch and restored on rollback.</summary>
+    public string StateBackup { get; set; } = "";
+    public string PreviousSha256 { get; set; } = "";
+    public string NewSha256 { get; set; } = "";
+    public bool DigestPublished { get; set; }
+    public string DownloadedFrom { get; set; } = "";
+
+    /// <summary>The process the apply role waits for before touching the executable.</summary>
+    public int ParentProcessId { get; set; }
+
+    /// <summary>Arguments Multitool is started again with afterwards, such as a trial data root.</summary>
+    public List<string> Arguments { get; set; } = [];
+    public string? Error { get; set; }
+
+    /// <summary>Set once the outcome has been shown to the user.</summary>
+    public bool Reported { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsFinished => State is SelfUpdateState.Committed or SelfUpdateState.RolledBack or SelfUpdateState.Aborted;
+}
+
 /// <summary>The resumable record of one mutation. It is written before each change it describes.</summary>
 public sealed record OperationJournal
 {

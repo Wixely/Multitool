@@ -3,12 +3,16 @@ namespace Multitool.Engine;
 /// <summary>Where Multitool keeps state and where managed applications are installed.</summary>
 public sealed class MultitoolPaths
 {
-    public MultitoolPaths(string dataRoot, string programsRoot, IReadOnlyDictionary<string, string> namedRoots)
+    public MultitoolPaths(string dataRoot, string programsRoot, IReadOnlyDictionary<string, string> namedRoots, string? startMenuDirectory = null)
     {
         DataRoot = dataRoot;
         ProgramsRoot = programsRoot;
         NamedRoots = namedRoots;
+        StartMenuDirectory = startMenuDirectory ?? Path.Combine(dataRoot, "start-menu");
     }
+
+    /// <summary>Where Start menu shortcuts go: the user's Start menu Programs folder, or a folder of a trial data root.</summary>
+    public string StartMenuDirectory { get; }
 
     /// <summary>%LOCALAPPDATA%\Wixely\Multitool</summary>
     public string DataRoot { get; }
@@ -40,8 +44,12 @@ public sealed class MultitoolPaths
         return new MultitoolPaths(
             Path.Combine(local, "Wixely", "Multitool"),
             Path.Combine(local, "Programs", "Wixely"),
-            new Dictionary<string, string> { ["local-app-data"] = local, ["roaming-app-data"] = roaming });
+            new Dictionary<string, string> { ["local-app-data"] = local, ["roaming-app-data"] = roaming },
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs));
     }
+
+    /// <summary>Where a released Multitool keeps itself: beside the applications it manages.</summary>
+    public string MultitoolHome => Path.Combine(ProgramsRoot, "Multitool");
 
     /// <summary>A self-contained layout under one folder, for tests and isolated review runs.</summary>
     public static MultitoolPaths Isolated(string root) => new(
@@ -51,5 +59,6 @@ public sealed class MultitoolPaths
         {
             ["local-app-data"] = Path.Combine(root, "local"),
             ["roaming-app-data"] = Path.Combine(root, "roaming")
-        });
+        },
+        Path.Combine(root, "start-menu"));
 }

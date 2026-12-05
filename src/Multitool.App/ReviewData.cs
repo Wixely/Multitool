@@ -3,7 +3,7 @@ namespace Multitool.App;
 /// <summary>A synthetic inventory for the doctor and snapshots, so interface states can be reviewed without touching software.</summary>
 public static class ReviewData
 {
-    public static readonly IReadOnlyList<string> Views = ["library", "updates", "details", "browse", "indexes", "add", "collection", "history", "settings", "review", "run"];
+    public static readonly IReadOnlyList<string> Views = ["library", "updates", "details", "browse", "indexes", "add", "collection", "history", "settings", "advanced", "review", "run", "self-update"];
 
     public static MultitoolModel Create(string view = "library")
     {
@@ -149,6 +149,45 @@ public static class ReviewData
             model.AddNote = "Multitool will install this as a portable app and keep it updated. Check the executable name; for a zip it must match the program inside.";
         }
 
+        if (view == "advanced")
+        {
+            model.View = "settings";
+            model.AdvancedOpen = true;
+            model.Scanned = true;
+            model.HandInstalls =
+            [
+                new() { Key = "0", Name = "Kino 0.1.0", Initial = "K", IconSource = AppIcons.For("wixely.kino") ?? AppIcons.Fallback, IconDisplay = "flex", InitialDisplay = "none",
+                    Detail = @"%USERPROFILE%\Downloads\kino-v0.1.0-win-x64.exe · Identical to the published v0.1.0 release.", State = "Matches release", StateClass = "ready", AdoptDisplay = "block" },
+                new() { Key = "1", Name = "CursorGoblin 1.0.4", Initial = "C", IconSource = AppIcons.For("wixely.cursorgoblin") ?? AppIcons.Fallback, IconDisplay = "flex", InitialDisplay = "none",
+                    Detail = @"%USERPROFILE%\Tools\CursorGoblin\CursorGoblin.exe · Version 1.0.4 (from the file), but its program is not the one v1.0.4 published.", State = "Not a release", StateClass = "warn" }
+            ];
+            model.DiagnosticsResult = "Saved multitool-diagnostics-20261203-1012.zip with 14 files. Open it and read it before you send it to anyone.";
+        }
+
+        if (view == "self-update")
+        {
+            model.ReviewTitle = "Update Multitool";
+            model.ReviewSubtitle = "0.1.0 to 0.2.0 from GitHub Wixely/Multitool";
+            model.ConfirmLabel = "Update and restart";
+            model.ReviewFacts =
+            [
+                new("Download", "20.4 MB, SHA-256 7d0e5a91c3b4 matched the published checksum, and the file says it is Multitool 0.2.0"),
+                new("Replaces", @"%LOCALAPPDATA%\Programs\Wixely\Multitool\Multitool.exe"),
+                new("While it updates", "Multitool closes. The verified copy replaces Multitool.exe, checks that the new version starts, and opens it"),
+                new("If it fails", "Multitool 0.1.0 and its settings are put back and opened again"),
+                new("Your applications", "Not touched; they keep running")
+            ];
+            model.ReviewSteps =
+            [
+                new("Download Multitool and check its SHA-256 and identity", "Done", "done"),
+                new("Back up Multitool's settings and close it", "Next", ""),
+                new("Back up Multitool.exe and put the new version in its place", "Next", ""),
+                new("Check that the new version starts, or restore the backup", "Next", ""),
+                new("Open Multitool again", "Next", "")
+            ];
+            model.Reviewing = true;
+        }
+
         if (view == "collection")
         {
             model.CollectionFolders =
@@ -190,10 +229,30 @@ public static class ReviewData
             StartupRow.For("wixely.bantz", "Bantz", AppIcons.For("wixely.bantz"), "Starts hidden in the tray", enabled: false),
             StartupRow.For("wixely.portsnuffer", "portsnuffer", AppIcons.For("wixely.portsnuffer"), "Runs as administrator: Windows asks for permission at each sign-in, and it opens normally", enabled: false)
         ],
+        Shortcuts =
+        [
+            StartupRow.For("multitool", "Multitool", AppIcons.Fallback, "Opens this Multitool", enabled: true),
+            StartupRow.For("wixely.shade", "Shade", AppIcons.For("wixely.shade"), "Opens 0.9.2", enabled: true),
+            StartupRow.For("wixely.bantz", "Bantz", AppIcons.For("wixely.bantz"), "Opens 0.6.0", enabled: true),
+            StartupRow.For("wixely.portsnuffer", "portsnuffer", AppIcons.For("wixely.portsnuffer"), "Opens 1.2.0; Windows asks for administrator rights", enabled: false)
+        ],
+        SelfVersion = "Multitool 0.1.0",
+        SelfState = "Update ready",
+        SelfStateClass = "update",
+        SelfDetail = "Multitool 0.2.0 is published. Updating closes Multitool, replaces it, checks that the new version starts, and opens it again.",
+        SelfActions = [DetailAction.Of("Update to 0.2.0", "self-update", primary: true), DetailAction.Of("Releases", "release-page")],
+        SelfUpdateRow = new AppRow
+        {
+            Id = "wixely.multitool", Name = "Multitool", Initial = "M", Summary = "Wixely application manager",
+            VersionLine = "Running 0.1.0 · latest 0.2.0 · 20.4 MB", State = "Update ready", StateClass = "update",
+            Action = "Update", ActionKind = "self-update", IconSource = AppIcons.Fallback, IconDisplay = "flex", InitialDisplay = "none", IsUpdate = true
+        },
         Settings =
         [
+            new("Multitool", "%LOCALAPPDATA%\\Programs\\Wixely\\Multitool\\Multitool.exe"),
             new("Multitool data", "%LOCALAPPDATA%\\Wixely\\Multitool"),
             new("Applications", "%LOCALAPPDATA%\\Programs\\Wixely"),
+            new("Activity log", "%LOCALAPPDATA%\\Wixely\\Multitool\\multitool.log"),
             new("Architecture", "win-x64"),
             new("Catalog", "6 entries, 6 adopted")
         ]

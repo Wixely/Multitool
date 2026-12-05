@@ -8,10 +8,13 @@ namespace Multitool.App;
 public sealed class MultitoolApp : CupriApp
 {
     private readonly MultitoolService? service;
+    private readonly IDesktopIntegration? desktop;
+    private readonly bool startedMinimized;
     private readonly MultitoolModel model;
     private CupriDocument? document;
     private PreparedOperation? prepared;
     private PreparedInstaller? preparedInstaller;
+    private PreparedSelfUpdate? preparedSelf;
     private string? pendingUninstall;
 
     /// <summary>Review mode: synthetic data for one view, no provider or filesystem access.</summary>
@@ -20,9 +23,12 @@ public sealed class MultitoolApp : CupriApp
         model = ReviewData.Create(reviewView);
     }
 
-    public MultitoolApp(MultitoolService service)
+    /// <param name="startedMinimized">Started at sign-in: updates found by the first check are announced, since nobody is looking at the window.</param>
+    public MultitoolApp(MultitoolService service, IDesktopIntegration? desktop = null, bool startedMinimized = false)
     {
         this.service = service;
+        this.desktop = desktop;
+        this.startedMinimized = startedMinimized;
         model = new MultitoolModel();
     }
 
@@ -75,10 +81,26 @@ public sealed class MultitoolApp : CupriApp
         document.OnClick(".remove-index", info => RemoveIndex(info.Element.GetAttribute("data-url")));
         document.OnClick(".restore-indexes", _ => RestoreIndexes());
         document.OnClick(".refresh-indexes", _ => RefreshIndexes());
+        document.OnClick(".self-act", info => SelfCommand(info.Element.GetAttribute("data-command")));
+        document.OnClick(".shortcut-toggle", info => ToggleShortcut(info.Element.GetAttribute("data-key")));
+        document.OnClick(".check-every", info => SetCheckHours(info.Element.GetAttribute("data-hours")));
+        document.OnClick(".notify-toggle", _ => ToggleNotifications());
+        document.OnClick(".advanced-toggle", _ => model.AdvancedOpen = !model.AdvancedOpen);
+        document.OnClick(".scan-copies", _ => FindHandInstalls());
+        document.OnClick(".choose-copy", _ => ChooseHandInstall());
+        document.OnClick(".adopt", info => Adopt(info.Element.GetAttribute("data-key")));
+        document.OnClick(".export-diagnostics", _ => ExportDiagnostics());
 
         if (service is not null)
         {
             model.Status = "Starting.";
+            if (desktop is not null)
+                desktop.NotificationClicked += () => Post(() =>
+                {
+                    if (!model.Reviewing)
+                        model.View = "updates";
+                });
+
             Run("Checking for interrupted operations", async () =>
             {
                 var messages = await Task.Run(service.Start).ConfigureAwait(false);
@@ -87,12 +109,324 @@ public sealed class MultitoolApp : CupriApp
                     model.Status = messages.Count > 0 ? string.Join(" ", messages) : "Ready. No software changes have been made.";
                     ShowIndexes(service.Indexes.Cached());
                 });
-                if (service.Inventory().Any(app => app.Entry.Adopted))
-                    await CheckAsync().ConfigureAwait(false);
+                await CheckAsync().ConfigureAwait(false);
+
+                // What recovery found, such as an update of Multitool that just finished, stays in front of the check's result.
+                if (messages.Count > 0)
+                    Post(() => model.Status = $"{string.Join(" ", messages)} {model.Status}");
+                if (startedMinimized)
+                    Announce();
+                else
+                    service.TakeNewUpdates();
                 var indexes = await service.Indexes.RefreshAsync(CancellationToken.None).ConfigureAwait(false);
                 Post(() => ShowIndexes(indexes));
+                _ = Task.Run(BackgroundChecksAsync);
             });
         }
+    }
+
+    // ---- background checks --------------------------------------------------------------------
+
+    /// <summary>
+    /// Checks on the schedule in Settings for as long as Multitool runs. Checking downloads nothing; it
+    /// only finds out what is new, and a notification says so.
+    /// </summary>
+    private async Task BackgroundChecksAsync()
+    {
+        while (true)
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            try
+            {
+                var hours = service!.Settings().CheckHours;
+                if (hours == 0 || service.LastChecked is { } last && DateTimeOffset.Now - last < TimeSpan.FromHours(hours))
+                    continue;
+
+                await service.CheckForUpdatesAsync(CancellationToken.None).ConfigureAwait(false);
+                Post(Reload);
+                Announce();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // A failed background check is retried on the next schedule; the app stays usable.
+                service!.Log.Write($"background check failed: {exception.GetType().Name}");
+            }
+        }
+    }
+
+    /// <summary>Shows one notification naming the updates nobody has been told about yet.</summary>
+    private void Announce()
+    {
+        var fresh = service!.TakeNewUpdates();
+        if (fresh.Count == 0 || desktop is null || !service.Settings().Notifies)
+            return;
+
+        var names = fresh.Count switch
+        {
+            1 => fresh[0],
+            2 => $"{fresh[0]} and {fresh[1]}",
+            _ => $"{string.Join(", ", fresh.Take(fresh.Count - 1))}, and {fresh[^1]}"
+        };
+        desktop.Notify(fresh.Count == 1 ? "An update is ready" : $"{fresh.Count} updates are ready", $"{names}. Open Multitool to review {(fresh.Count == 1 ? "it" : "them")}; nothing is installed until you confirm.");
+    }
+
+    private void SetCheckHours(string? value)
+    {
+        if (!int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var hours))
+            return;
+        if (service is null)
+        {
+            model.CheckEveryHours = hours;
+            return;
+        }
+
+        Attempt(() => service.UpdateSettings(saved => saved with { CheckEveryHours = hours }),
+            hours == 0 ? "Multitool now checks only when it starts and when you ask." : $"Multitool checks every {(hours >= 24 ? "day" : $"{hours} hours")} while it is open.");
+        Reload();
+    }
+
+    private void ToggleNotifications()
+    {
+        if (service is null)
+        {
+            model.NotifyUpdates = !model.NotifyUpdates;
+            return;
+        }
+
+        var enable = !service.Settings().Notifies;
+        Attempt(() => service.UpdateSettings(saved => saved with { NotifyUpdates = enable }),
+            enable ? "A notification will say when a background check finds updates." : "Background checks will no longer show notifications.");
+        Reload();
+    }
+
+    // ---- Multitool itself ---------------------------------------------------------------------
+
+    private void SelfCommand(string? command)
+    {
+        if (command is null || model.Busy)
+            return;
+        if (service is null)
+        {
+            model.Status = "Review data: Multitool was not changed.";
+            return;
+        }
+
+        switch (command)
+        {
+            case "self-update":
+                Run("Preparing the Multitool update", async () =>
+                {
+                    if (service.SelfUpdate.Latest is null)
+                        await service.SelfUpdate.CheckAsync(CancellationToken.None).ConfigureAwait(false);
+                    var update = await service.SelfUpdate.PrepareAsync(Reporter(), CancellationToken.None).ConfigureAwait(false);
+                    Post(() =>
+                    {
+                        preparedSelf = update;
+                        model.ShowSelfUpdateReview(update);
+                        model.Status = $"Multitool {update.Journal.ToVersion} is downloaded and verified. Nothing has changed yet.";
+                    });
+                });
+                break;
+            case "self-check":
+                Run("Checking for a newer Multitool", async () =>
+                {
+                    await service.SelfUpdate.CheckAsync(CancellationToken.None).ConfigureAwait(false);
+                    Post(() => model.Status = service.SelfUpdate.UpdateAvailable
+                        ? $"Multitool {service.SelfUpdate.Latest!.Version} is available."
+                        : service.SelfUpdate.Problem ?? "Multitool is up to date.");
+                });
+                break;
+            case "move-home":
+                try
+                {
+                    var home = service.MoveToHome();
+                    model.Status = $"Multitool is now in {Neutral(Path.GetDirectoryName(home)!)} and is starting from there. You can delete the copy you downloaded.";
+                    desktop?.Exit();
+                }
+                catch (Exception exception)
+                {
+                    model.Status = Describe(exception);
+                }
+
+                break;
+            case "open-log":
+                OpenPath(File.Exists(service.Log.FilePath) ? service.Log.FilePath : service.Paths.DataRoot);
+                break;
+            case "release-page":
+                Attempt(() => service.OpenAddress("https://github.com/Wixely/Multitool/releases"), "Opened the Multitool releases page.");
+                break;
+        }
+    }
+
+    private void ToggleShortcut(string? key)
+    {
+        if (key is null || model.Busy)
+            return;
+        if (service is null)
+        {
+            model.Status = "Review data: no shortcut was changed.";
+            return;
+        }
+
+        var name = key == StartMenuShortcuts.MultitoolKey ? "Multitool" : model.NameFor(key);
+        var enable = !service.HasShortcut(key);
+        try
+        {
+            var problems = service.SetShortcut(key, enable);
+            model.Status = problems.Count > 0 ? string.Join(" ", problems)
+                : enable ? $"{name} is in the Start menu." : $"{name} was removed from the Start menu.";
+        }
+        catch (Exception exception)
+        {
+            model.Status = Describe(exception);
+        }
+
+        Reload();
+    }
+
+    // ---- advanced: copies installed by hand, and diagnostics ----------------------------------
+
+    private readonly Dictionary<string, HandInstall> handInstalls = [];
+
+    private void FindHandInstalls()
+    {
+        if (service is null)
+        {
+            model.Status = "Review data: nothing was searched.";
+            return;
+        }
+
+        Run("Looking for copies installed by hand", async () =>
+        {
+            var found = await service.FindHandInstallsAsync(Reporter(), CancellationToken.None).ConfigureAwait(false);
+            Post(() =>
+            {
+                ShowHandInstalls(found);
+                var verified = found.Count(copy => copy.State == HandInstallState.Verified);
+                model.Status = found.Count == 0
+                    ? "No copies of catalog applications were found outside Multitool."
+                    : $"Found {found.Count} cop{(found.Count == 1 ? "y" : "ies")}; {verified} match{(verified == 1 ? "es" : "")} a published release and can be adopted.";
+            });
+        });
+    }
+
+    private void ChooseHandInstall()
+    {
+        if (service is null || document?.FileDialogs is not { } dialogs)
+        {
+            model.Status = service is null ? "Review data: nothing was searched." : "This window cannot show a file picker.";
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var file = await dialogs.OpenFileAsync(new CupriFace.Platform.OpenFileOptions { Title = "Choose a program you installed by hand", Filters = [new CupriFace.Platform.FileFilter("Programs", "exe")] }).ConfigureAwait(false);
+                if (file is null)
+                    return;
+                Post(() => Run("Checking the program", async () =>
+                {
+                    var found = await service.IdentifyHandInstallAsync(file, CancellationToken.None).ConfigureAwait(false);
+                    Post(() =>
+                    {
+                        if (found is null)
+                        {
+                            model.Status = $"{Path.GetFileName(file)} is not a program in Multitool's catalog, or it is already managed.";
+                            return;
+                        }
+
+                        ShowHandInstalls([.. handInstalls.Values.Where(copy => !copy.Executable.Equals(found.Executable, StringComparison.OrdinalIgnoreCase)), found]);
+                        model.Status = $"{found.Entry.Name}: {found.Detail}";
+                    });
+                }));
+            }
+            catch (Exception exception)
+            {
+                Post(() => model.Status = Describe(exception));
+            }
+        });
+    }
+
+    private void ShowHandInstalls(IReadOnlyList<HandInstall> found)
+    {
+        handInstalls.Clear();
+        var rows = new List<HandInstallRow>();
+        foreach (var (index, copy) in found.Index())
+        {
+            var key = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            handInstalls[key] = copy;
+            rows.Add(HandInstallRow.From(key, copy));
+        }
+
+        model.HandInstalls = rows;
+        model.Scanned = true;
+    }
+
+    private void Adopt(string? key)
+    {
+        if (key is null || model.Busy)
+            return;
+        if (service is null)
+        {
+            model.Status = "Review data: nothing was adopted.";
+            return;
+        }
+        if (!handInstalls.TryGetValue(key, out var found))
+            return;
+
+        Run($"Preparing to adopt {found.Entry.Name}", async () =>
+        {
+            var operation = await service.PrepareAdoptionAsync(found, Reporter(), CancellationToken.None).ConfigureAwait(false);
+            Post(() =>
+            {
+                prepared = operation;
+                model.ShowReview(operation);
+                model.Status = $"{found.Entry.Name} {operation.Candidate.Version} is downloaded and verified. Nothing is installed yet.";
+            });
+        });
+    }
+
+    private void ExportDiagnostics()
+    {
+        if (service is null || document?.FileDialogs is not { } dialogs)
+        {
+            model.Status = service is null ? "Review data: nothing was exported." : "This window cannot show a save dialog.";
+            return;
+        }
+
+        var sources = indexSources ?? service.Indexes.Cached();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                var path = await dialogs.SaveFileAsync(new CupriFace.Platform.SaveFileOptions
+                {
+                    Title = "Save Multitool diagnostics",
+                    Filters = [new CupriFace.Platform.FileFilter("Zip archives", "zip")],
+                    InitialDirectory = Directory.Exists(downloads) ? downloads : null,
+                    DefaultName = $"multitool-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+                }).ConfigureAwait(false);
+                if (path is null)
+                    return;
+                Post(() => Run("Exporting diagnostics", async () =>
+                {
+                    var report = await Task.Run(() => service.ExportDiagnostics(path, sources)).ConfigureAwait(false);
+                    Post(() =>
+                    {
+                        model.DiagnosticsResult = $"Saved {Path.GetFileName(report.Path)} with {report.Included.Count} files" +
+                            (report.LeftOut.Count > 0 ? $"; left out {string.Join(", ", report.LeftOut)}, which still named you or this computer." : ".") +
+                            " Open it and read it before you send it to anyone.";
+                        model.Status = $"Diagnostics saved to {Path.GetFileName(report.Path)}.";
+                    });
+                }));
+            }
+            catch (Exception exception)
+            {
+                Post(() => model.Status = Describe(exception));
+            }
+        });
     }
 
     private void CheckForUpdates()
@@ -112,8 +446,8 @@ public sealed class MultitoolApp : CupriApp
         Post(() =>
         {
             Reload();
-            var updates = model.AllApps.Count(app => app.IsUpdate);
-            model.Status = model.AllApps.All(app => app.ActionKind == "locked")
+            var updates = model.AllApps.Count(app => app.IsUpdate) + (model.SelfUpdateRow is null ? 0 : 1);
+            model.Status = updates == 0 && model.AllApps.All(app => app.ActionKind == "locked")
                 ? "No catalog entry has passed adoption yet, so there is nothing to check."
                 : updates == 0 ? "Everything is up to date." : $"{updates} update{(updates == 1 ? "" : "s")} ready to review.";
         });
@@ -123,6 +457,12 @@ public sealed class MultitoolApp : CupriApp
     {
         if (id is null || action is null || model.Busy)
             return;
+
+        if (action == "self-update")
+        {
+            SelfCommand(action);
+            return;
+        }
 
         var name = model.NameFor(id);
         if (action != "uninstall")
@@ -187,6 +527,27 @@ public sealed class MultitoolApp : CupriApp
 
     private void Confirm()
     {
+        if (service is not null && preparedSelf is { } update && !model.Busy)
+        {
+            preparedSelf = null;
+            model.HideReview();
+            try
+            {
+                service.SelfUpdate.Confirm(update);
+                model.Status = $"Multitool is closing to update to {update.Journal.ToVersion}. It opens again by itself.";
+                if (desktop is null)
+                    model.Status += " Close Multitool to let the update run.";
+                else
+                    desktop.Exit();
+            }
+            catch (Exception exception)
+            {
+                model.Status = Describe(exception);
+            }
+
+            return;
+        }
+
         if (service is not null && preparedInstaller is { } installer && !model.Busy)
         {
             preparedInstaller = null;
@@ -214,6 +575,14 @@ public sealed class MultitoolApp : CupriApp
             return;
 
         model.HideReview();
+        if (preparedSelf is { } update)
+        {
+            preparedSelf = null;
+            model.Status = $"Cancelled. Multitool stays on {update.Journal.FromVersion}.";
+            Run("Removing the download", () => Task.Run(() => service!.SelfUpdate.Discard(update)));
+            return;
+        }
+
         if (preparedInstaller is { } installer)
         {
             preparedInstaller = null;
@@ -283,6 +652,11 @@ public sealed class MultitoolApp : CupriApp
         model.Load(inventory, service.History(), pendingUninstall, service.StartsAtSignIn);
         model.Settings = SettingsRows(service, inventory);
         model.Startup = StartupRows(service, inventory);
+        model.Shortcuts = ShortcutRows(service, inventory);
+        ShowSelf(service);
+        var saved = service.Settings();
+        model.CheckEveryHours = saved.CheckHours;
+        model.NotifyUpdates = saved.Notifies;
         if (indexSources is not null)
             ShowIndexes(indexSources, inventory);
         if (model.View == "details")
@@ -978,13 +1352,88 @@ public sealed class MultitoolApp : CupriApp
         return rows;
     }
 
+    private static List<StartupRow> ShortcutRows(MultitoolService service, IReadOnlyList<AppStatus> inventory)
+    {
+        if (!service.SupportsShortcuts)
+            return [];
+
+        var rows = new List<StartupRow>();
+        if (service.SelfUpdate.Identity.IsRelease)
+            rows.Add(StartupRow.For(StartMenuShortcuts.MultitoolKey, "Multitool", AppIcons.Fallback, "Opens this Multitool", service.HasShortcut(StartMenuShortcuts.MultitoolKey)));
+        rows.AddRange(inventory
+            .Where(app => app.Installed is not null)
+            .Select(app => StartupRow.For(app.Entry.Id, app.Entry.Name, AppIcons.For(app.Entry.Id),
+                $"Opens {app.Installed!.Version}{(app.Entry.Elevated ? "; Windows asks for administrator rights" : "")}", service.HasShortcut(app.Entry.Id))));
+        return rows;
+    }
+
+    /// <summary>Multitool's own version, where it runs from, and what can be done about either.</summary>
+    private void ShowSelf(MultitoolService service)
+    {
+        var update = service.SelfUpdate;
+        var identity = update.Identity;
+        model.SelfVersion = $"Multitool {identity.Version}";
+        var actions = new List<DetailAction>();
+
+        if (!identity.IsRelease)
+        {
+            model.SelfState = "Development build";
+            model.SelfStateClass = "";
+            model.SelfDetail = "Built from source. Only the released Multitool.exe updates itself; this one is updated with git.";
+        }
+        else if (update.UpdateAvailable)
+        {
+            model.SelfState = "Update ready";
+            model.SelfStateClass = "update";
+            model.SelfDetail = $"Multitool {update.Latest!.Version} is published. Updating closes Multitool, replaces it, checks that the new version starts, and opens it again.";
+            actions.Add(DetailAction.Of($"Update to {update.Latest.Version}", "self-update", primary: true));
+        }
+        else
+        {
+            model.SelfState = update.Problem is null ? update.Latest is null ? "Not checked" : "Up to date" : "Unavailable";
+            model.SelfStateClass = update.Problem is null ? update.Latest is null ? "" : "ready" : "warn";
+            model.SelfDetail = update.Problem ?? (update.Latest is null ? "Check for updates to compare it with the latest release." : "This is the latest release.");
+            actions.Add(DetailAction.Of("Check now", "self-check"));
+        }
+
+        if (identity is { IsRelease: true, ExecutablePath: { } running } && !service.RunsFromHome)
+        {
+            model.SelfDetail += $" It runs from {Neutral(Path.GetDirectoryName(running)!)}; moving it to {Neutral(service.Paths.MultitoolHome)} gives updates and the Start menu one place to find it.";
+            actions.Add(DetailAction.Of("Move to Programs", "move-home"));
+        }
+
+        actions.Add(DetailAction.Of("Releases", "release-page"));
+        model.SelfActions = actions;
+        model.SelfUpdateRow = identity.IsRelease && update.UpdateAvailable
+            ? new AppRow
+            {
+                Id = SelfUpdater.Entry.Id,
+                Name = "Multitool",
+                Initial = "M",
+                Summary = "Wixely application manager",
+                VersionLine = $"Running {identity.Version} · latest {update.Latest!.Version} · {TransactionEngine.FormatSize(update.Latest.Asset.Length)}",
+                State = "Update ready",
+                StateClass = "update",
+                Action = "Update",
+                ActionKind = "self-update",
+                IconSource = AppIcons.Fallback,
+                IconDisplay = "flex",
+                InitialDisplay = "none",
+                IsUpdate = true
+            }
+            : null;
+    }
+
     private static List<FactRow> SettingsRows(MultitoolService service, IReadOnlyList<AppStatus> apps)
     {
         return
         [
+            new("Multitool", service.SelfUpdate.Identity.ExecutablePath is { } running ? Neutral(running) : "Running from source"),
             new("Multitool data", Neutral(service.Paths.DataRoot)),
             new("Applications", Neutral(service.Paths.ProgramsRoot)),
             new("User catalog", Neutral(service.Paths.UserCatalogFile)),
+            new("Activity log", Neutral(service.Log.FilePath)),
+            new("Architecture", service.Architecture),
             new("Catalog", $"{apps.Count} entries, {apps.Count(app => app.Entry.Adopted)} adopted"),
             new("Last checked", service.LastChecked?.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) ?? "Not this session")
         ];
@@ -1202,7 +1651,34 @@ public sealed class MultitoolApp : CupriApp
               <section class="panel" style="display:{{SettingsDisplay}}">
                 <div class="app-list settings-stack">
                   <cupri-image class="banner" src="Assets/multitool-banner.png" fit="cover" alt="Multitool"></cupri-image>
-                  <div class="section-title"><div><h2>Settings</h2><p>Per-user installs only. Multitool never elevates or restarts Windows.</p></div></div>
+                  <div class="section-title"><div><h2>Settings</h2><p>Per-user installs only. Multitool never elevates or restarts Windows.</p></div><button class="pill advanced-toggle">{{AdvancedLabel}}</button></div>
+                  <div class="startup">
+                    <h3 class="steps-title">This Multitool</h3>
+                    <div class="startup-row">
+                      <cupri-image class="row-icon" src="Assets/multitool-icon.png" alt=""></cupri-image>
+                      <div class="app-copy"><h3>{{SelfVersion}}</h3><p>{{SelfDetail}}</p></div>
+                      <span class="state {{SelfStateClass}}">{{SelfState}}</span>
+                    </div>
+                    <div class="detail-actions">
+                      <button class="act {{Style}} self-act" data-repeat="SelfActions" data-command="{{Command}}">{{Label}}</button>
+                    </div>
+                  </div>
+                  <div class="startup">
+                    <h3 class="steps-title">Background checks</h3>
+                    <p class="startup-note">{{ChecksNote}}</p>
+                    <div class="startup-row">
+                      <div class="app-copy"><h3>Check for updates</h3><p>Finds out what is new; downloads nothing</p></div>
+                      <div class="choice">
+                        <button class="check-every {{CheckOff}}" data-hours="0">Off</button>
+                        <button class="check-every {{CheckSixHours}}" data-hours="6">Every 6 hours</button>
+                        <button class="check-every {{CheckDaily}}" data-hours="24">Daily</button>
+                      </div>
+                    </div>
+                    <div class="startup-row">
+                      <div class="app-copy"><h3>Notify me</h3><p>A Windows notification when a check finds an update</p></div>
+                      <button class="startup-toggle notify-toggle {{NotifyClass}}">{{NotifyLabel}}</button>
+                    </div>
+                  </div>
                   <div class="startup" style="display:{{StartupDisplay}}">
                     <h3 class="steps-title">Start at sign-in</h3>
                     <p class="startup-note">{{StartupNote}}</p>
@@ -1213,8 +1689,35 @@ public sealed class MultitoolApp : CupriApp
                       <button class="startup-toggle {{StateClass}}" data-key="{{Key}}">{{Label}}</button>
                     </div>
                   </div>
+                  <div class="startup" style="display:{{ShortcutsDisplay}}">
+                    <h3 class="steps-title">Start menu</h3>
+                    <p class="startup-note">{{ShortcutsNote}}</p>
+                    <div class="startup-row" data-repeat="Shortcuts">
+                      <cupri-image class="row-icon" src="{{IconSource}}" alt="" style="display:{{IconDisplay}}"></cupri-image>
+                      <div class="row-initial" style="display:{{InitialDisplay}}">{{Initial}}</div>
+                      <div class="app-copy"><h3>{{Name}}</h3><p>{{Detail}}</p></div>
+                      <button class="startup-toggle shortcut-toggle {{StateClass}}" data-key="{{Key}}">{{Label}}</button>
+                    </div>
+                  </div>
                   <div class="facts">
                     <div class="fact" data-repeat="Settings"><span>{{Label}}</span><p>{{Value}}</p></div>
+                  </div>
+                  <div class="startup" style="display:{{AdvancedDisplay}}">
+                    <h3 class="steps-title">Copies installed by hand</h3>
+                    <p class="startup-note">Looks in Downloads, the Desktop, Documents, and Programs, and at running programs, for catalog applications Multitool does not manage yet. Each copy is checked against its published release, and only an identical one can be adopted. Adopting installs that same release under Multitool; your copy is left where it is.</p>
+                    <div class="review-actions"><button class="act secondary choose-copy">Choose a program</button><button class="act secondary scan-copies">Look for copies</button></div>
+                    <div class="startup-row" data-repeat="HandInstalls">
+                      <cupri-image class="row-icon" src="{{IconSource}}" alt="" style="display:{{IconDisplay}}"></cupri-image>
+                      <div class="row-initial" style="display:{{InitialDisplay}}">{{Initial}}</div>
+                      <div class="app-copy"><h3>{{Name}}</h3><p>{{Detail}}</p></div>
+                      <span class="state {{StateClass}}">{{State}}</span>
+                      <button class="act primary adopt" data-key="{{Key}}" style="display:{{AdoptDisplay}}">Adopt</button>
+                    </div>
+                    <p class="startup-note" style="display:{{HandInstallsEmptyDisplay}}">No copies of catalog applications were found outside Multitool.</p>
+                    <h3 class="steps-title">Diagnostics</h3>
+                    <p class="startup-note">A zip of Multitool's settings, journals, and activity log for someone helping with a problem. Your user and computer names, folder paths, and anything like a token are removed, twice; a file that still names you is left out. Application settings are never included.</p>
+                    <div class="review-actions"><button class="act secondary self-act" data-command="open-log">Open activity log</button><button class="act secondary export-diagnostics">Export diagnostics</button></div>
+                    <p class="startup-note" style="display:{{DiagnosticsResultDisplay}}">{{DiagnosticsResult}}</p>
                   </div>
                 </div>
               </section>
@@ -1291,7 +1794,7 @@ public sealed class MultitoolApp : CupriApp
         .app-icon-image { width:48px; height:48px; flex-shrink:0; border-radius:12px; }
         .settings-stack { gap:16px; }
         .section-title { flex-shrink:0; }
-        .startup { flex-shrink:0; flex-direction:column; gap:8px; }
+        .startup { flex-shrink:0; display:flex; flex-direction:column; gap:8px; }
         .startup .steps-title { margin:0; }
         .startup-note { color:var(--muted); font-size:12px; }
         .startup-row { flex-shrink:0; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--raised); display:flex; align-items:center; gap:12px; }
@@ -1307,6 +1810,10 @@ public sealed class MultitoolApp : CupriApp
         .index-filter.selected { background:var(--screen); border-color:var(--phosphor-line); color:var(--accent); }
         .app-copy p.warn { color:var(--bad); }
         .index-list { flex:1; min-height:0; }
+        .choice { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+        .check-every { min-height:34px; padding:0 14px; flex-shrink:0; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--muted); display:block; text-align:center; line-height:32px; font-size:12px; }
+        .check-every:hover { color:var(--text); }
+        .check-every.selected { background:var(--screen); border-color:var(--accent-soft); color:var(--accent); }
         .lib-card:hover,.index-card:hover { border-color:var(--phosphor-line); }
         .detail-head { display:flex; align-items:center; gap:14px; min-width:0; }
         .detail-actions { flex-shrink:0; display:flex; flex-wrap:wrap; gap:8px; }

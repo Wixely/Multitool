@@ -6,15 +6,50 @@
     <AssemblyName>Multitool</AssemblyName>
     <Version>0.1.0</Version>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
-    <SelfContained>false</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <PublishAot Condition="'$(Aot)' == 'true'">true</PublishAot>
-    <PublishTrimmed Condition="'$(Trim)' == 'true'">true</PublishTrimmed>
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>multitool.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- The release is one self-contained Multitool.exe (eng/Package.ps1). Builds and dotnet run stay
+         framework-dependent so the edit-run loop is quick. -->
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+
+    <!-- Silk.NET finds SDL2 and GLFW through Assembly.Location, which is empty inside a bundle, so the
+         whole bundle is extracted on first start. IncludeNativeLibrariesForSelfExtract alone builds,
+         then fails as the window opens. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+
+    <!-- Opt-in, as properties rather than on the command line, where they would reach the
+         netstandard source generators and fail them. -->
+    <PublishAot Condition="'$(Aot)' == 'true'">true</PublishAot>
+    <PublishTrimmed Condition="'$(Trim)' == 'true'">true</PublishTrimmed>
+
+    <!-- Trimming warns about CupriFace's doctor (it reads the model by reflection; Multitool.App is
+         rooted below) and about Silk.NET (its backends are rooted below). Both are reported, not fatal;
+         eng/Package.ps1 then runs the doctor, a snapshot, and the startup check on the trimmed file. -->
+    <ILLinkTreatWarningsAsErrors>false</ILLinkTreatWarningsAsErrors>
+
+    <!-- The released build, which updates itself and keeps a Start menu shortcut to itself. A build
+         from source has no single file to replace. -->
+    <DefineConstants Condition="'$(MultitoolRelease)' == 'true'">$(DefineConstants);MULTITOOL_RELEASE</DefineConstants>
   </PropertyGroup>
+
+  <!-- Silk.NET discovers its window and input backends by reflection, so trimming removes them and the
+       window silently falls back to software rendering. Rooting them keeps hardware GL. -->
+  <ItemGroup Condition="'$(Trim)' == 'true' Or '$(Aot)' == 'true'">
+    <TrimmerRootAssembly Include="Silk.NET.Windowing.Glfw" />
+    <TrimmerRootAssembly Include="Silk.NET.Input.Glfw" />
+    <TrimmerRootAssembly Include="Silk.NET.GLFW" />
+    <TrimmerRootAssembly Include="Silk.NET.Windowing.Common" />
+    <TrimmerRootAssembly Include="Silk.NET.Input.Common" />
+    <!-- The interface and its view model, whole: the doctor and snapshot roles read the model's
+         properties by reflection, and a trimmed model reports bindings that work as missing. -->
+    <TrimmerRootAssembly Include="Multitool.App" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../Multitool.App/Multitool.App.csproj" />
     <ProjectReference Include="../../external/CupriFace/src/CupriFace.Shell/CupriFace.Shell.csproj" />

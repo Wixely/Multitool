@@ -46,42 +46,214 @@ public sealed class MultitoolService
     private readonly StartupEntries? startup;
     private readonly SettingsStore settings;
     private readonly InstallerRunner installers;
+    private readonly StartMenuShortcuts? shortcuts;
+    private readonly IProgramHost host;
+    private readonly HandInstallScanner handInstalls;
+    private readonly Redactor redactor;
     private IReadOnlyList<CatalogEntry> catalog = [];
 
-    public MultitoolService(MultitoolPaths paths, TransactionEngine engine, IReleaseProviderFactory providers, IProcessController processes, StartupEntries? startup = null, HttpClient? http = null)
+    public MultitoolService(
+        MultitoolPaths paths,
+        TransactionEngine engine,
+        IReleaseProviderFactory providers,
+        IProcessController processes,
+        StartupEntries? startup = null,
+        HttpClient? http = null,
+        MultitoolIdentity? identity = null,
+        IProgramHost? host = null,
+        IShortcutStore? shortcutStore = null)
     {
         this.paths = paths;
         this.engine = engine;
         this.providers = providers;
         this.processes = processes;
         this.startup = startup;
+        this.host = host ?? new ProcessProgramHost();
         registry = new RegistryStore(paths);
         journals = new JournalStore(paths);
         catalogLoader = new CatalogLoader(paths);
         settings = new SettingsStore(paths);
+        redactor = Redactor.ForCurrentUser(paths);
+        Log = new ActivityLog(paths, redactor);
         Indexes = new SoftwareIndexes(paths, http);
         installers = new InstallerRunner(paths, providers, processes, engine.Architecture);
+        SelfUpdate = new SelfUpdater(paths, providers, identity ?? MultitoolIdentity.Development, this.host, engine.Architecture, Log);
+        shortcuts = shortcutStore is null ? null : new StartMenuShortcuts(shortcutStore, paths);
+        handInstalls = new HandInstallScanner(providers, processes, this.host, paths, engine.Architecture);
     }
 
     /// <summary>The indexes the Browse page searches.</summary>
     public SoftwareIndexes Indexes { get; }
 
+    /// <summary>Checks for, downloads, and applies updates to Multitool itself.</summary>
+    public SelfUpdater SelfUpdate { get; }
+
+    public ActivityLog Log { get; }
     public MultitoolPaths Paths => paths;
     public bool SupportsStartup => startup is not null;
+    public bool SupportsShortcuts => shortcuts is not null;
     public DateTimeOffset? LastChecked { get; private set; }
+    public string Architecture => engine.Architecture;
 
     /// <summary>Recovers interrupted operations, then loads the catalog. Returns messages worth showing the user.</summary>
     public IReadOnlyList<string> Start()
     {
-        var messages = new List<string>(engine.Recover());
+        Log.Write($"start {SelfUpdate.Identity.Version}{(SelfUpdate.Identity.IsRelease ? "" : " (development build)")}");
+        var messages = new List<string>(SelfUpdate.Recover());
+        messages.AddRange(engine.Recover());
         var (entries, errors) = catalogLoader.Load();
         catalog = entries;
         messages.AddRange(errors);
 
         // Entries point at this Multitool executable; keep them right if it has moved since they were made.
         startup?.Refresh([StartupEntries.MultitoolKey, .. registry.Load().Apps.Select(app => app.Id)]);
+        messages.AddRange(RefreshShortcuts());
         installers.CleanUp(TimeSpan.FromDays(1));
+        foreach (var message in messages)
+            Log.Write(message);
         return messages;
+    }
+
+    // ---- settings -----------------------------------------------------------------------------
+
+    public MultitoolSettings Settings() => settings.Load();
+
+    public MultitoolSettings UpdateSettings(Func<MultitoolSettings, MultitoolSettings> change)
+    {
+        var changed = change(settings.Load());
+        settings.Save(changed);
+        return changed;
+    }
+
+    /// <summary>
+    /// Updates found since the last notification, as "Name version", and marks them as announced. Each
+    /// update is announced once, even across restarts, until a newer version replaces it.
+    /// </summary>
+    public IReadOnlyList<string> TakeNewUpdates()
+    {
+        var current = Inventory()
+            .Where(app => app.State == AppState.UpdateAvailable)
+            .Select(app => (Key: $"{app.Entry.Id}@{app.Latest!.Version}", Label: $"{app.Entry.Name} {app.Latest.Version}"))
+            .ToList();
+        if (SelfUpdate.UpdateAvailable)
+            current.Add(($"{SelfUpdater.Entry.Id}@{SelfUpdate.Latest!.Version}", $"Multitool {SelfUpdate.Latest.Version}"));
+
+        var saved = Settings();
+        var announced = (saved.NotifiedUpdates ?? []).ToHashSet(StringComparer.Ordinal);
+        var fresh = current.Where(update => !announced.Contains(update.Key)).Select(update => update.Label).ToList();
+        if (fresh.Count > 0 || announced.Count != current.Count)
+            settings.Save(saved with { NotifiedUpdates = current.Select(update => update.Key).ToList() });
+        return fresh;
+    }
+
+    // ---- Start menu ---------------------------------------------------------------------------
+
+    public bool HasShortcut(string key) => shortcuts is not null && !(Settings().NoShortcuts?.Contains(key, StringComparer.OrdinalIgnoreCase) ?? false);
+
+    public IReadOnlyList<string> SetShortcut(string key, bool enabled)
+    {
+        if (shortcuts is null)
+            throw new OperationFailedException("Start menu shortcuts are not supported here.", rolledBack: false);
+        UpdateSettings(saved =>
+        {
+            var off = (saved.NoShortcuts ?? []).Where(existing => !existing.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (!enabled)
+                off.Add(key);
+            return saved with { NoShortcuts = off };
+        });
+        return RefreshShortcuts();
+    }
+
+    /// <summary>Points every Start menu shortcut at what is installed now. Runs after every change to an application.</summary>
+    public IReadOnlyList<string> RefreshShortcuts()
+    {
+        if (shortcuts is null)
+            return [];
+
+        var off = (Settings().NoShortcuts ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var wanted = new List<ShortcutTarget>();
+        if (SelfUpdate.Identity is { IsRelease: true, ExecutablePath: { } self } && !off.Contains(StartMenuShortcuts.MultitoolKey))
+            wanted.Add(new ShortcutTarget(StartMenuShortcuts.MultitoolKey, "Multitool", self, "Install and update Wixely applications"));
+
+        foreach (var record in registry.Load().Apps.Where(app => !off.Contains(app.Id)))
+        {
+            if (TransactionEngine.ReadPointer(record.InstallDirectory) is not { } pointer)
+                continue;
+            var executable = Path.Combine([record.InstallDirectory, "versions", pointer.Version, .. pointer.EntryPoint.Split('/')]);
+            if (File.Exists(executable))
+                wanted.Add(new ShortcutTarget(record.Id, record.Name, executable, CatalogEntry(record.Id)?.Summary ?? record.Name));
+        }
+
+        try
+        {
+            return shortcuts.Refresh(wanted);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return ["Start menu shortcuts could not be updated."];
+        }
+    }
+
+    public string? ShortcutPath(string key) => shortcuts?.PathFor(key);
+
+    // ---- Multitool itself ---------------------------------------------------------------------
+
+    /// <summary>Where a released Multitool keeps itself, so updates and shortcuts have one stable path.</summary>
+    public string HomeExecutable => Path.Combine(paths.MultitoolHome, "Multitool.exe");
+
+    public bool RunsFromHome => SelfUpdate.Identity.ExecutablePath is { } running &&
+        string.Equals(Path.GetFullPath(running), Path.GetFullPath(HomeExecutable), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Copies the running Multitool into its home folder and starts it from there; the caller then exits.</summary>
+    public string MoveToHome()
+    {
+        if (SelfUpdate.Identity is not { IsRelease: true, ExecutablePath: { } running })
+            throw new OperationFailedException("Only the released Multitool.exe can be moved.", rolledBack: false);
+        if (RunsFromHome)
+            return HomeExecutable;
+        if (host.IsRunning(HomeExecutable))
+            throw new OperationFailedException("A Multitool is already running from its home folder. Close it first.", rolledBack: false);
+
+        Directory.CreateDirectory(paths.MultitoolHome);
+        File.Copy(running, HomeExecutable + ".new", overwrite: true);
+        File.Move(HomeExecutable + ".new", HomeExecutable, overwrite: true);
+        Log.Write($"moved {SelfUpdate.Identity.Version} into its home folder");
+        host.Start(HomeExecutable, SelfUpdate.Identity.Arguments);
+        return HomeExecutable;
+    }
+
+    // ---- copies installed by hand -------------------------------------------------------------
+
+    /// <summary>Catalog applications Multitool does not manage yet, which a copy installed by hand could be.</summary>
+    private List<CatalogEntry> Adoptable()
+    {
+        var installed = registry.Load().Apps.Select(app => app.Id).ToHashSet(StringComparer.Ordinal);
+        return catalog.Where(entry => entry.Adopted && !installed.Contains(entry.Id)).ToList();
+    }
+
+    public Task<IReadOnlyList<HandInstall>> FindHandInstallsAsync(IProgress<string>? progress, CancellationToken cancellationToken) =>
+        handInstalls.ScanAsync(Adoptable(), HandInstallScanner.DefaultRoots(), progress, cancellationToken);
+
+    public Task<HandInstall?> IdentifyHandInstallAsync(string file, CancellationToken cancellationToken) =>
+        handInstalls.IdentifyAsync(file, Adoptable(), cancellationToken);
+
+    /// <summary>Downloads and stages the very release the copy matches; the review then installs it under Multitool.</summary>
+    public Task<PreparedOperation> PrepareAdoptionAsync(HandInstall found, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        if (found is not { State: HandInstallState.Verified, Candidate: { } candidate })
+            throw new OperationFailedException("Only a copy identical to a published release can be adopted.", rolledBack: false);
+        Log.Write($"adopt {found.Entry.Id} {found.Version}");
+        return engine.PrepareAsync(found.Entry, candidate, progress, cancellationToken, adoptFrom: found.Folder);
+    }
+
+    // ---- diagnostics --------------------------------------------------------------------------
+
+    public DiagnosticsReport ExportDiagnostics(string destination, IReadOnlyList<IndexSource> indexes)
+    {
+        var report = new DiagnosticsExporter(paths, redactor).Export(destination, new DiagnosticsContext(
+            SelfUpdate.Identity.Version, engine.Architecture, Inventory(), indexes, CollectionFolders().Count, Settings(), LastChecked));
+        Log.Write($"exported diagnostics: {report.Included.Count} files, {report.LeftOut.Count} left out");
+        return report;
     }
 
     public IReadOnlyList<AppStatus> Inventory()
@@ -103,9 +275,15 @@ public sealed class MultitoolService
             .ToList();
     }
 
-    /// <summary>Asks each adopted entry's provider for its newest allowed release. A failing provider leaves the app usable.</summary>
-    public Task CheckForUpdatesAsync(CancellationToken cancellationToken) =>
-        CheckAsync(catalog.Where(entry => entry.Adopted), cancellationToken);
+    /// <summary>Asks each adopted entry's provider, and Multitool's own, for its newest allowed release. A failing provider leaves the app usable.</summary>
+    public async Task CheckForUpdatesAsync(CancellationToken cancellationToken)
+    {
+        await Task.WhenAll(CheckAsync(catalog.Where(entry => entry.Adopted), cancellationToken), SelfUpdate.CheckAsync(cancellationToken)).ConfigureAwait(false);
+        var updates = Inventory().Where(app => app.State == AppState.UpdateAvailable).Select(app => $"{app.Entry.Id} {app.Latest!.Version}").ToList();
+        if (SelfUpdate.UpdateAvailable)
+            updates.Add($"{SelfUpdater.Entry.Id} {SelfUpdate.Latest!.Version}");
+        Log.Write($"checked: {(updates.Count == 0 ? "no updates" : string.Join(", ", updates))}{(problems.IsEmpty ? "" : $"; problems with {string.Join(", ", problems.Keys)}")}");
+    }
 
     /// <summary>Checks one application, such as one just added from an index.</summary>
     public Task CheckForUpdatesAsync(string appId, CancellationToken cancellationToken) =>
@@ -142,18 +320,40 @@ public sealed class MultitoolService
     }
 
     public Task<OperationJournal> ApplyAsync(PreparedOperation prepared, IProgress<string>? progress, CancellationToken cancellationToken) =>
-        engine.ApplyAsync(prepared, progress, cancellationToken);
+        Changing(prepared.Entry.Id, $"{prepared.Plan.Kind.ToString().ToLowerInvariant()} {prepared.Candidate.Version}", () => engine.ApplyAsync(prepared, progress, cancellationToken));
 
     public void Discard(PreparedOperation prepared) => engine.Discard(prepared);
 
     public Task<OperationJournal> RollBackAsync(string appId, CancellationToken cancellationToken) =>
-        engine.RollBackToPreviousAsync(appId, cancellationToken);
+        Changing(appId, "rollback", () => engine.RollBackToPreviousAsync(appId, cancellationToken));
 
-    public async Task<OperationJournal> UninstallAsync(string appId, CancellationToken cancellationToken)
+    public Task<OperationJournal> UninstallAsync(string appId, CancellationToken cancellationToken) =>
+        Changing(appId, "uninstall", async () =>
+        {
+            var journal = await engine.UninstallAsync(appId, cancellationToken).ConfigureAwait(false);
+            startup?.Set(appId, enabled: false);
+            return journal;
+        });
+
+    /// <summary>Runs a change, logs its outcome, and points the Start menu at whatever is installed afterwards, even after a failure.</summary>
+    private async Task<OperationJournal> Changing(string appId, string what, Func<Task<OperationJournal>> change)
     {
-        var journal = await engine.UninstallAsync(appId, cancellationToken).ConfigureAwait(false);
-        startup?.Set(appId, enabled: false);
-        return journal;
+        var started = DateTimeOffset.UtcNow;
+        try
+        {
+            var journal = await change().ConfigureAwait(false);
+            Log.Write($"{what} {appId}: completed in {(DateTimeOffset.UtcNow - started).TotalSeconds:0.0}s");
+            return journal;
+        }
+        catch (Exception exception)
+        {
+            Log.Write($"{what} {appId}: failed after {(DateTimeOffset.UtcNow - started).TotalSeconds:0.0}s: {TransactionEngine.Describe(exception)}");
+            throw;
+        }
+        finally
+        {
+            RefreshShortcuts();
+        }
     }
 
     /// <summary>Whether Multitool (<see cref="StartupEntries.MultitoolKey"/>) or an installed application starts at sign-in.</summary>
@@ -332,7 +532,24 @@ public sealed class MultitoolService
         return processes.Start(executable, versionDirectory);
     }
 
-    public IReadOnlyList<OperationJournal> History() => journals.LoadAll();
+    /// <summary>Every operation, Multitool's own updates included, newest first.</summary>
+    public IReadOnlyList<OperationJournal> History() =>
+        journals.LoadAll()
+            .Concat(SelfUpdate.History().Select(update => new OperationJournal
+            {
+                OperationId = update.OperationId,
+                AppId = SelfUpdater.Entry.Id,
+                AppName = "Multitool",
+                Kind = OperationKind.Update,
+                TargetVersion = update.ToVersion,
+                PreviousVersion = update.FromVersion,
+                StartedAt = update.StartedAt,
+                FinishedAt = update.FinishedAt,
+                State = update.State == SelfUpdateState.Committed ? JournalState.Committed : JournalState.RolledBack,
+                Error = update.Error
+            }))
+            .OrderByDescending(journal => journal.StartedAt)
+            .ToList();
 
     private CatalogEntry Find(string appId) =>
         catalog.FirstOrDefault(entry => entry.Id == appId)

@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: true
+
+jobs:
+  windows:
+    name: Build, test and package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Audit, build, test and run the interface doctor
+        shell: pwsh
+        run: ./eng/Verify.ps1
+      - name: Publish and smoke test the release executable
+        shell: pwsh
+        run: ./eng/Package.ps1
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: artifacts/test-results/*
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload development build
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x64
+          path: artifacts/release/*
+          if-no-files-found: error
+          retention-days: 3
+
+  # The architecture prefers NativeAOT. A CupriFace desktop app compiled ahead of time ships its Skia,
+  # HarfBuzz, SDL and GLFW natives beside the exe, which breaks the one-file release and its in-place
+  # update, so the release is a trimmed single file instead. This job keeps measuring the AOT build so
+  # the decision can be revisited; it never fails the run.
+  native-aot:
+    name: NativeAOT publish check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Publish with NativeAOT and render a snapshot
+        shell: pwsh
+        run: |
+          $out = 'artifacts/aot'
+          dotnet publish src/Multitool.Desktop/Multitool.Desktop.csproj -c Release -r win-x64 --self-contained -o $out `
+            -p:Aot=true -p:PublishSingleFile=false -p:IlcTreatWarningsAsErrors=false -p:ILLinkTreatWarningsAsErrors=false -p:DebugType=None
+          if ($LASTEXITCODE -ne 0) { throw 'The NativeAOT publish failed.' }
+          Get-ChildItem $out | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
+          "Files: $((Get-ChildItem $out).Count); total $([math]::Round((Get-ChildItem $out | Measure-Object Length -Sum).Sum / 1MB, 1)) MB" >> $env:GITHUB_STEP_SUMMARY
+          & "$out/Multitool.exe" --snapshot artifacts/aot-snapshot.png | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'The NativeAOT build did not render.' }

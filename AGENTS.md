@@ -14,4 +14,11 @@ dotnet run --project src/Multitool.Desktop -c Release -- --doctor
 dotnet run --project src/Multitool.Desktop -c Release -- --snapshot artifacts/multitool.png
 ```
 
-Do not add a second installed executable merely to update Multitool. A staged copy of the same `Multitool.exe` may run an internal updater role after the main process exits.
+Do not add a second installed executable merely to update Multitool. A staged copy of the same `Multitool.exe` runs the internal updater role (`--apply-update`) after the main process exits; it must receive the same arguments, such as `--data-root`, so it never touches another data root.
+
+The release is the trimmed single file `eng/Package.ps1` publishes and smoke tests. After changing anything that trimming could affect (reflection, new native dependencies, the desktop host), run it and check the published file still passes:
+
+```powershell
+./eng/Verify.ps1
+./eng/Package.ps1
+```

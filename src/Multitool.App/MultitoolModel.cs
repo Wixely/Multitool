@@ -20,6 +20,43 @@ public sealed partial class MultitoolModel
     public string StartupDisplay => Startup.Count > 0 ? "flex" : "none";
     public string StartupNote => "Starts minimised when you sign in to Windows. Install an app to add it here.";
 
+    // Start menu: one switch per installed app, and Multitool's own.
+    public List<StartupRow> Shortcuts { get; set; } = [];
+    public string ShortcutsDisplay => Shortcuts.Count > 0 ? "flex" : "none";
+    public string ShortcutsNote { get; set; } = "Each shortcut points at the installed version and moves with every update and rollback.";
+
+    // Multitool itself: its version, and an update to it when one is published.
+    public string SelfVersion { get; set; } = "";
+    public string SelfDetail { get; set; } = "";
+    public string SelfState { get; set; } = "";
+    public string SelfStateClass { get; set; } = "";
+    public List<DetailAction> SelfActions { get; set; } = [];
+
+    /// <summary>The Updates list's row for Multitool, when a newer Multitool is published.</summary>
+    public AppRow? SelfUpdateRow { get; set; }
+
+    // Background checks while Multitool runs, and whether finding something shows a notification.
+    public int CheckEveryHours { get; set; } = MultitoolSettings.DefaultCheckHours;
+    public bool NotifyUpdates { get; set; } = true;
+    public string CheckOff => CheckEveryHours == 0 ? "selected" : "";
+    public string CheckSixHours => CheckEveryHours is > 0 and < 24 ? "selected" : "";
+    public string CheckDaily => CheckEveryHours >= 24 ? "selected" : "";
+    public string NotifyLabel => NotifyUpdates ? "On" : "Off";
+    public string NotifyClass => NotifyUpdates ? "on" : "";
+    public string ChecksNote => CheckEveryHours == 0
+        ? "Multitool checks only when it starts and when you ask."
+        : $"While Multitool is open, including minimised at sign-in, it checks every {(CheckEveryHours >= 24 ? "day" : $"{CheckEveryHours} hours")}. Nothing is downloaded or installed until you review it.";
+
+    // Advanced: copies installed by hand, and diagnostics.
+    public bool AdvancedOpen { get; set; }
+    public string AdvancedDisplay => AdvancedOpen ? "flex" : "none";
+    public string AdvancedLabel => AdvancedOpen ? "Hide advanced" : "Show advanced";
+    public List<HandInstallRow> HandInstalls { get; set; } = [];
+    public bool Scanned { get; set; }
+    public string HandInstallsEmptyDisplay => Scanned && HandInstalls.Count == 0 ? "flex" : "none";
+    public string DiagnosticsResult { get; set; } = "";
+    public string DiagnosticsResultDisplay => DiagnosticsResult.Length > 0 ? "flex" : "none";
+
     // Add an app: detection fills these; the text fields are two-way bound, so the user can adjust them.
     public string AddRepository { get; set; } = "";
     public string AddName { get; set; } = "";
@@ -79,10 +116,12 @@ public sealed partial class MultitoolModel
     public string ConfirmLabel { get; set; } = "Confirm";
     public string ReviewBadge { get; set; } = "Verified, not applied";
 
-    public List<AppRow> Apps => View == "updates" ? AllApps.Where(app => app.IsUpdate).ToList() : AllApps;
+    public List<AppRow> Apps => View == "updates"
+        ? [.. SelfUpdateRow is { } self ? [self] : Array.Empty<AppRow>(), .. AllApps.Where(app => app.IsUpdate)]
+        : AllApps;
 
     public string ManagedCount => AllApps.Count(app => app.IsInstalled).ToString(System.Globalization.CultureInfo.InvariantCulture);
-    public string UpdateCount => AllApps.Count(app => app.IsUpdate).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public string UpdateCount => (AllApps.Count(app => app.IsUpdate) + (SelfUpdateRow is null ? 0 : 1)).ToString(System.Globalization.CultureInfo.InvariantCulture);
     public string AttentionCount => AllApps.Count(app => app.NeedsAttention).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     public string SectionTitle => View == "updates" ? "Updates" : "Your tools";
@@ -175,10 +214,46 @@ public sealed partial class MultitoolModel
             new("Elevation", "Not required; installs for this Windows user only")
         ];
 
+        if (prepared.AdoptedFrom is { } adopted)
+        {
+            ReviewTitle = $"Adopt {name}";
+            ReviewSubtitle = $"Version {prepared.Candidate.Version}, the release your copy matches, from {prepared.Entry.Provider.Describe()}";
+            ConfirmLabel = "Adopt";
+            ReviewFacts.Insert(1, new("Your copy", entry.ConfigFiles.Count > 0
+                ? $"{adopted}: its {string.Join(", ", entry.ConfigFiles)} is carried in. The copy itself is left where it is; delete it once the managed one works"
+                : $"{adopted} is left where it is. Its settings live outside the program folder, so the managed copy uses them as they are; delete the old copy once it works"));
+        }
+
         var done = prepared.Journal.CompletedSteps.ToHashSet();
         ReviewSteps = prepared.Plan.Steps
             .Select(step => new StepRow(Describe(step.Kind, name), done.Contains(step.Kind.ToString()) ? "Done" : "Next", done.Contains(step.Kind.ToString()) ? "done" : ""))
             .ToList();
+        Reviewing = true;
+    }
+
+    public void ShowSelfUpdateReview(PreparedSelfUpdate prepared)
+    {
+        var journal = prepared.Journal;
+        ReviewTitle = "Update Multitool";
+        ReviewSubtitle = $"{journal.FromVersion} to {journal.ToVersion} from GitHub Wixely/Multitool";
+        ConfirmLabel = "Update and restart";
+        ReviewBadge = "Verified, not applied";
+        ReviewFacts =
+        [
+            new("Download", $"{TransactionEngine.FormatSize(prepared.Candidate.Asset.Length)}, SHA-256 {journal.NewSha256[..12]} matched the published checksum, and the file says it is Multitool {journal.ToVersion}"),
+            new("Replaces", journal.Target),
+            new("While it updates", "Multitool closes. The verified copy replaces Multitool.exe, checks that the new version starts, and opens it"),
+            new("If it fails", $"Multitool {journal.FromVersion} and its settings are put back and opened again"),
+            new("Your applications", "Not touched; they keep running")
+        ];
+        ReviewSteps =
+        [
+            new("Download Multitool and check its SHA-256 and identity", "Done", "done"),
+            new("Back up Multitool's settings and close it", "Next", ""),
+            new("Back up Multitool.exe and put the new version in its place", "Next", ""),
+            new("Check that the new version starts, or restore the backup", "Next", ""),
+            new("Open Multitool again", "Next", "")
+        ];
         Reviewing = true;
     }
 
@@ -576,6 +651,50 @@ public sealed partial class CollectionFolderRow
             Keep = summary.KeepArchived == 1 ? "Keeps 1 older version" : $"Keeps {summary.KeepArchived} older versions",
             Result = result?.Text ?? (summary.Problems.Count > 0 ? string.Join(" ", summary.Problems.Take(2)) : ""),
             ResultClass = result?.Class ?? (summary.Problems.Count > 0 ? "warn" : "")
+        };
+    }
+}
+
+/// <summary>A copy of a catalog application installed by hand, found in Settings → Advanced.</summary>
+[CupriBindable]
+public sealed partial class HandInstallRow
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Initial { get; set; } = "";
+    public string IconSource { get; set; } = AppIcons.Fallback;
+    public string IconDisplay { get; set; } = "none";
+    public string InitialDisplay { get; set; } = "flex";
+    public string Detail { get; set; } = "";
+    public string State { get; set; } = "";
+    public string StateClass { get; set; } = "";
+    public string AdoptDisplay { get; set; } = "none";
+
+    public static HandInstallRow From(string key, HandInstall found)
+    {
+        var icon = AppIcons.For(found.Entry.Id);
+        return new HandInstallRow
+        {
+            Key = key,
+            Name = found.Version is { } version ? $"{found.Entry.Name} {version}" : found.Entry.Name,
+            Initial = found.Entry.Name[..1].ToUpperInvariant(),
+            IconSource = icon ?? AppIcons.Fallback,
+            IconDisplay = icon is null ? "none" : "flex",
+            InitialDisplay = icon is null ? "flex" : "none",
+            Detail = $"{found.Executable} · {found.Detail}",
+            State = found.State switch
+            {
+                HandInstallState.Verified => "Matches release",
+                HandInstallState.Different => "Not a release",
+                _ => "Unknown"
+            },
+            StateClass = found.State switch
+            {
+                HandInstallState.Verified => "ready",
+                HandInstallState.Different => "warn",
+                _ => ""
+            },
+            AdoptDisplay = found.State == HandInstallState.Verified ? "block" : "none"
         };
     }
 }

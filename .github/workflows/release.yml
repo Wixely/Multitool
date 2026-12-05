@@ -1,0 +1,87 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 verifies, publishes and smoke tests Multitool.exe, then publishes a GitHub
+# release with the executable and its SHA-256. Multitool's own updater reads exactly this release.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, such as v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: true
+
+jobs:
+  release:
+    name: Build and release (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          submodules: recursive
+      - name: Read the version from the tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = '${{ inputs.tag || github.ref_name }}'
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') { throw "Tag '$tag' is not a release tag such as v0.1.0." }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "prerelease=$(if ($Matches[1] -match '-') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Audit, build, test and run the interface doctor
+        shell: pwsh
+        run: ./eng/Verify.ps1
+      - name: Publish and smoke test the release executable
+        shell: pwsh
+        run: ./eng/Package.ps1 -Version '${{ steps.version.outputs.version }}'
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-test-results
+          path: artifacts/test-results/*
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Publish the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $files = Get-ChildItem artifacts/release -File | Sort-Object Name
+          if ($files.Count -ne 2) { throw "Expected the executable and its .sha256; found $($files.Count) files." }
+
+          # The notes written for this version in CHANGELOG.md, or generated ones when it has none.
+          $section = @()
+          $collecting = $false
+          foreach ($line in Get-Content CHANGELOG.md -Encoding utf8) {
+            if ($line -match '^## ') {
+              if ($collecting) { break }
+              $collecting = $line.Trim() -eq "## $env:VERSION"
+              continue
+            }
+            if ($collecting) { $section += $line }
+          }
+          $notes = if ($section.Count -gt 0) {
+            $path = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+            Set-Content -LiteralPath $path -Value ($section -join "`n") -Encoding utf8
+            @('--notes-file', $path)
+          } else { @('--generate-notes') }
+
+          $flags = @()
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'true') { $flags += '--prerelease' }
+          gh release create $tag $files.FullName --title "Multitool $tag" --verify-tag @notes @flags
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed.' }

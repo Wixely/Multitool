@@ -17,6 +17,9 @@ public sealed record PreparedOperation(
 
     /// <summary>False when the source published no checksum and Multitool computed it from the download.</summary>
     public bool DigestPublished { get; init; } = true;
+
+    /// <summary>A copy installed by hand that this install adopts; settings files beside it are carried in.</summary>
+    public string? AdoptedFrom { get; init; }
 }
 
 public sealed class OperationFailedException(string message, bool rolledBack, Exception? inner = null) : Exception(message, inner)
@@ -64,12 +67,14 @@ public sealed class TransactionEngine
     public string Architecture { get; }
 
     /// <summary>Downloads, verifies, and extracts a release into staging. Nothing from the package runs here.</summary>
-    public async Task<PreparedOperation> PrepareAsync(CatalogEntry entry, ReleaseCandidate candidate, IProgress<string>? progress, CancellationToken cancellationToken)
+    public async Task<PreparedOperation> PrepareAsync(CatalogEntry entry, ReleaseCandidate candidate, IProgress<string>? progress, CancellationToken cancellationToken, string? adoptFrom = null)
     {
         if (!entry.Adopted)
             throw new OperationFailedException($"{entry.Name} has not passed adoption checks yet.", rolledBack: false);
 
         var installed = registry.Find(entry.Id);
+        if (adoptFrom is not null && installed is not null)
+            throw new OperationFailedException($"{entry.Name} is already installed by Multitool.", rolledBack: false);
         if (installed is not null && candidate.Version < installed.ParsedVersion)
             throw new OperationFailedException("Downgrades require an explicit, application-specific recovery plan.", rolledBack: false);
 
@@ -146,7 +151,8 @@ public sealed class TransactionEngine
             {
                 ExtractDirectory = extractDirectory,
                 PackageSha256 = digest,
-                DigestPublished = published is not null
+                DigestPublished = published is not null,
+                AdoptedFrom = adoptFrom
             };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -230,6 +236,15 @@ public sealed class TransactionEngine
                         ConfigMerger.Carry(Combine(previousDirectory, file), Combine(prepared.ExtractDirectory, file));
                     Completed(journal, OperationStepKind.CarryConfiguration);
                 }
+            }
+
+            else if (prepared.AdoptedFrom is { } adopted && entry.ConfigFiles.Count > 0)
+            {
+                // The copy installed by hand keeps running untouched; its settings files seed the managed install.
+                progress?.Report("Carrying settings from the copy you installed");
+                foreach (var file in entry.ConfigFiles)
+                    ConfigMerger.Carry(Combine(adopted, file), Combine(prepared.ExtractDirectory, file));
+                Completed(journal, OperationStepKind.CarryConfiguration);
             }
 
             progress?.Report("Validating staged files");

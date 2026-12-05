@@ -114,6 +114,16 @@ Detection prefers 64-bit Windows downloads named after the project. It prefers p
 
 Other sources (`url`, `html`, `json`) are added by editing the user catalog: **Open catalog file** on the same screen. The built-in Wixely suite stays the default; a user entry with the same id replaces it.
 
+## Copies installed by hand
+
+**Settings → Show advanced → Copies installed by hand** finds catalog applications that Multitool does not manage yet, and moves them under its management.
+
+- **Where it looks**: Downloads, the Desktop, Documents, `Tools` and `Apps` in your profile, and `%LOCALAPPDATA%\Programs`, three folders deep. It also looks at the programs running right now. **Choose a program** checks one file you pick.
+- **What matches**: the entry's executable name, and for a bare `.exe` release the downloaded file name too, such as `bantz-v0.6.0-win-x64.exe`.
+- **How the version is found**: for a bare `.exe` release, the file's SHA-256 is compared with every release's published digest, so nothing is run. Otherwise the file's version resource is read. Only when it has none is the program asked with `--version`, with no window and a five-second limit.
+- **How it is checked**: the release of that version is downloaded and verified against its own digest, and the executable inside it is compared byte for byte with your copy. Only an identical copy can be adopted. A modified or development build shows as **Not a release**.
+- **What adopting does**: it installs that exact release through the normal review and transaction, with `configFiles` carried in from beside your copy. Settings in `configLocations` are shared already. Your copy is left where it is, running or not; delete it once the managed one works. The managed install then updates like any other.
+
 ## Indexes
 
 **Browse** searches indexes, JSON files anyone can publish on GitHub. Apps from an index are added to the library as `index.<id>` and installed through the normal review. Installers are run once after their download is verified and reviewed. Any index item can be added to the installer collection. The defaults are `indexes/apps.json` and `indexes/installers.json` in this repository. The format and the rules Multitool enforces are in [indexes/README.md](../indexes/README.md).
@@ -197,7 +207,7 @@ All six install through the engine from their live releases. See [Adoption](#ado
 None of these is required, but each removes a gap. The command-line options follow Shade, which already has all of them:
 
 - **`--exit`**: quit the running instance; exit code 0 when it has gone or was not running, 3 when it could not be reached. Shade, and now Bantz and CursorGoblin, have it. Without it, a tray application can only be updated while closed.
-- **`--version`**: print the version. This lets Multitool confirm the installed binary matches the release tag, and later recognise copies installed by hand.
+- **`--version`**: print the version. Multitool asks a copy installed by hand with it when the file carries no version resource ([Copies installed by hand](#copies-installed-by-hand)). A version resource in the executable is better still: it is read without running anything.
 - **Raise the running window on a second launch**, with `--show`, `--hide`, and `--no-activate` for scripts. Shade and CursorGoblin raise the window; Bantz quietly exits instead.
 - **A settings-root option**, such as Shade's `--settings-directory` or Bantz's `--data-root`, under one shared name. This lets adoption runs and health checks start an app without touching real settings.
 - **`--help`, and documented exit codes.**
